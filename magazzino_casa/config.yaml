@@ -1,0 +1,31 @@
+name: Magazzino Casa
+version: "1.0.0"
+slug: magazzino_casa
+description: Scorte di casa, scadenze, lista spesa condivisa con Alexa e offerte Keepa
+url: https://github.com/miandavide-arch/ha-addons-villamain
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:fridge-outline
+panel_title: Magazzino
+homeassistant_api: true
+hassio_api: true
+options:
+  notify_service: notify.mobile_app_oppo_find_x9
+  shopping_list_entity: todo.shopping_list
+  giorni_preavviso_scadenza: 3
+  ora_controllo_scadenze: "09:00"
+  keepa_mittente: keepa.com
+  dominio_amazon: amazon.it
+schema:
+  notify_service: str
+  shopping_list_entity: str
+  giorni_preavviso_scadenza: int(0,60)
+  ora_controllo_scadenze: match(^([01]\d|2[0-3]):[0-5]\d$)
+  keepa_mittente: str
+  dominio_amazon: list(amazon.it|amazon.de|amazon.fr|amazon.es|amazon.co.uk|amazon.com)

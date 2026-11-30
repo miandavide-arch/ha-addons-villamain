@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Magazzino Casa</title>
+  <link rel="stylesheet" href="static/app.css?v=__VERSIONE__">
+</head>
+<body>
+  <header class="top">
+    <h1 id="titolo">Scorte</h1>
+    <button class="icona" id="btn-impostazioni" aria-label="Impostazioni">⚙︎</button>
+  </header>
+
+  <main id="main"></main>
+
+  <nav class="tabbar">
+    <button data-vista="scorte" class="attivo"><span>📦</span>Scorte</button>
+    <button data-vista="scansiona"><span>📷</span>Scansiona</button>
+    <button data-vista="spesa"><span>🛒</span>Spesa<b class="badge" id="badge-spesa" hidden></b></button>
+    <button data-vista="avvisi"><span>🔔</span>Avvisi<b class="badge" id="badge-avvisi" hidden></b></button>
+  </nav>
+
+  <div id="foglio" class="foglio" hidden>
+    <div class="foglio-sfondo" data-chiudi></div>
+    <div class="foglio-corpo" role="dialog" aria-modal="true">
+      <div class="maniglia" data-chiudi></div>
+      <div id="foglio-contenuto"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="static/app.js?v=__VERSIONE__"></script>
+</body>
+</html>

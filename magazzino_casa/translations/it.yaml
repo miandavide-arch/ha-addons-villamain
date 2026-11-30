@@ -1,0 +1,19 @@
+configuration:
+  notify_service:
+    name: Servizio di notifica
+    description: Dove arrivano gli avvisi (es. notify.mobile_app_oppo_find_x9)
+  shopping_list_entity:
+    name: Lista della spesa
+    description: Entità todo della lista spesa. Con Alexa Devices configurata usa la lista spesa di Alexa (es. todo.<nome>_shopping_list)
+  giorni_preavviso_scadenza:
+    name: Giorni di preavviso scadenze
+    description: Quanti giorni prima della scadenza ricevere l'avviso
+  ora_controllo_scadenze:
+    name: Ora del controllo scadenze
+    description: Ora del giorno (HH:MM) in cui arriva l'avviso delle scadenze
+  keepa_mittente:
+    name: Mittente mail Keepa
+    description: Testo contenuto nell'indirizzo del mittente degli alert Keepa
+  dominio_amazon:
+    name: Amazon
+    description: Sito Amazon per i link di acquisto
