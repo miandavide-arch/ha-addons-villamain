@@ -1,0 +1,66 @@
+/* aggiunte per l'app Famiglia (sopra a app.css del Magazzino) */
+.tabbar button { padding: 8px 0 6px; }
+main { padding-bottom: 100px; }
+
+.menu-card { position: relative; overflow: hidden; padding: 18px; }
+.menu-card::after { content: ""; position: absolute; right: -40px; top: -40px; width: 140px; height: 140px; border-radius: 50%; background: var(--miele); opacity: .12; }
+.menu-card .quando { font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--terracotta); }
+.menu-card h3 { font-size: 21px; margin: 4px 0 10px; }
+.piatti { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.piatti li { display: flex; gap: 10px; align-items: baseline; font-size: 16px; }
+.piatti li::before { content: attr(data-e); width: 22px; flex: none; text-align: center; }
+.merenda { margin-top: 10px; font-size: 14px; color: var(--tenue); }
+.bimbi { display: flex; margin-left: auto; }
+.bimbi span { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 13px; color: #fff; border: 2px solid var(--card); margin-left: -8px; }
+.bimbi span:nth-child(1) { background: var(--cielo); }
+.bimbi span:nth-child(2) { background: #c48aa8; }
+.chiuso { text-align: center; padding: 10px 0 4px; color: var(--tenue); }
+.chiuso .grande { font-size: 40px; }
+.domani { margin-top: 12px; padding: 14px 16px; }
+.domani .quando { font-size: 12px; font-weight: 800; color: var(--tenue); text-transform: uppercase; letter-spacing: .06em; }
+.domani p { margin: 4px 0 0; }
+
+.veloce { display: flex; gap: 8px; }
+.veloce input { box-shadow: var(--ombra); border-color: transparent; border-radius: 18px; }
+.veloce .btn { border-radius: 18px; padding: 0 18px; }
+.esempi { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.esempi button { border: 0; background: var(--bg2); color: var(--tenue); border-radius: 999px; padding: 5px 11px; font-size: 12.5px; }
+
+.bs-card { display: flex; align-items: center; gap: 12px; padding: 14px; }
+.avatar { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 18px; flex: none; }
+.bs-card .info { flex: 1; min-width: 0; }
+.bs-card .nome { font-weight: 700; }
+.bs-card .importo { text-align: right; }
+.bs-card .importo b { display: block; font-family: var(--serif); font-size: 20px; }
+
+.calendario { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.calendario .intest { text-align: center; font-size: 11px; font-weight: 700; color: var(--tenue); padding-bottom: 4px; }
+.calendario .g { min-width: 0; aspect-ratio: 1; padding-left: 0; padding-right: 0; border-radius: 12px; background: var(--card); border: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding-top: 6px; font-size: 13px; font-weight: 600; color: var(--ink); gap: 3px; }
+.calendario .g.vuoto { background: transparent; }
+.calendario .g.is-oggi { outline: 2px solid var(--salvia-scura); }
+.calendario .g.weekend { color: var(--tenue); }
+.calendario .pallini { display: flex; gap: 2px; flex-wrap: wrap; justify-content: center; }
+.calendario .pallini i { width: 6px; height: 6px; border-radius: 50%; }
+.calendario .ore { font-size: 9.5px; color: var(--tenue); font-weight: 700; }
+
+.settimana { display: flex; flex-direction: column; gap: 8px; }
+.giorno-menu { display: flex; gap: 12px; padding: 12px 14px; align-items: flex-start; cursor: pointer; }
+.giorno-menu .gg { width: 44px; flex: none; text-align: center; }
+.giorno-menu .gg b { display: block; font-family: var(--serif); font-size: 22px; line-height: 1; }
+.giorno-menu .gg span { font-size: 11px; font-weight: 700; color: var(--tenue); text-transform: uppercase; }
+.giorno-menu.is-oggi { outline: 2px solid var(--salvia-scura); }
+.giorno-menu .piatti li { font-size: 14.5px; }
+.editor-giorno { margin-top: 10px; }
+.editor-giorno textarea { min-height: 92px; }
+
+.preset { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+.preset button { flex: none; border: 1.5px solid var(--linea); background: var(--card); border-radius: 999px; padding: 7px 12px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.scad { display: flex; align-items: center; gap: 12px; padding: 14px; }
+.scad .ico { width: 46px; height: 46px; border-radius: 15px; background: var(--bg2); display: grid; place-items: center; font-size: 22px; flex: none; }
+.scad .info { flex: 1; min-width: 0; }
+.scad .giorni { text-align: right; font-weight: 800; font-family: var(--serif); font-size: 20px; line-height: 1; }
+.scad .giorni small { display: block; font-family: var(--sans); font-size: 11px; font-weight: 600; color: var(--tenue); }
+.scad.urgente .giorni { color: var(--terracotta); }
+.scad.vicina .giorni { color: #a5731a; }
+@media (prefers-color-scheme: dark) { .scad.vicina .giorni { color: var(--miele); } }
+.alexa-nota { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--tenue); padding: 12px 14px; background: var(--card); border-radius: 16px; margin-top: 12px; }
