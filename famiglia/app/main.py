@@ -12,14 +12,15 @@ from pathlib import Path
 
 from aiohttp import web
 
-from db import (COLORI_BABYSITTER, GIORNI, MESI, Store, durata_testo, leggi_frase_turno, lista_parlata, piu_mesi, righe)
+from db import (COLORI_BABYSITTER, GIORNI, TIPI_APPUNTAMENTO, appuntamenti, MESI, Store, durata_testo, leggi_frase_turno, lista_parlata, piu_mesi, righe)
 from errori import ApiError, estrai_json
 from ha import HAClient
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DATA_DIR = Path(os.environ.get("FAM_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 MEDIA_DIR = Path("/media/famiglia")
+LIBRETTI_DIR = DATA_DIR / "libretti"
 INGRESS_IP = "172.30.32.2"
 
 OPZIONI_DEFAULT = {
@@ -155,9 +156,34 @@ class Famiglia:
             "friendly_name": "Babysitter – da pagare", "icon": "mdi:account-child", "unit_of_measurement": "€", "device_class": "monetary",
             "dettaglio": [f"{b['nome']}: {euro(b['da_pagare'])} ({durata_testo(b['minuti_da_pagare'])})" for b in bs if b["da_pagare"]]})
         sc = [s for s in self.db.scadenze() if s["giorni"] <= 30]
+        vicini = [s for s in sc if s["giorni"] <= 3]
+        app = [a for a in appuntamenti(self.db, anche_fatti=False) if 0 <= a["giorni"] <= 1]
+        frase = []
+        if app:
+            frase.append("Pediatra: " + "; ".join(f"{a['bambino']}, {a['titolo']} {'oggi' if a['giorni'] == 0 else 'domani'}"
+                                                   + (f" alle {a['ora']}" if a["ora"] else "") for a in app))
+        if vicini:
+            frase.append("Scadenze: " + "; ".join(f"{s['titolo']}{' di ' + s['persona'] if s['persona'] else ''} "
+                                                  + ("oggi" if s["giorni"] == 0 else "domani" if s["giorni"] == 1 else
+                                                     f"tra {s['giorni']} giorni" if s["giorni"] > 0 else "scaduta") for s in vicini))
         await self.ha.set_state("sensor.famiglia_scadenze", len(sc), {
             "friendly_name": "Famiglia – scadenze entro 30 giorni", "icon": "mdi:calendar-alert", "unit_of_measurement": "scadenze",
-            "elenco": [f"{s['titolo']}{' – ' + s['persona'] if s['persona'] else ''}: {date.fromisoformat(s['data']).strftime('%d/%m')}" for s in sc]})
+            "elenco": [f"{s['titolo']}{' – ' + s['persona'] if s['persona'] else ''}: {date.fromisoformat(s['data']).strftime('%d/%m')}" for s in sc],
+            "frase": ". ".join(frase) + "." if frase else "Nessuna scadenza nei prossimi giorni."})
+        prossimi = appuntamenti(self.db, anche_fatti=False)
+        await self.ha.set_state("sensor.famiglia_pediatra", len([a for a in prossimi if a["giorni"] >= 0]), {
+            "friendly_name": "Famiglia – appuntamenti pediatra", "icon": "mdi:stethoscope", "unit_of_measurement": "appuntamenti",
+            "elenco": [f"{a['icona']} {a['bambino']}: {a['titolo']} {date.fromisoformat(a['data']).strftime('%d/%m')}{' ' + a['ora'] if a['ora'] else ''}"
+                       for a in prossimi if a["giorni"] >= 0][:10]})
+        settimana = {}
+        for i in range(9):
+            d = oggi + timedelta(days=i)
+            m = self.db.menu_del(d)
+            if m["stato"] == "aperto" and m.get("piatti"):
+                settimana[d.isoformat()] = ", ".join(m["piatti"])
+        await self.ha.set_state("sensor.asilo_menu_settimana", len(settimana), {
+            "friendly_name": "Asilo – menu dei prossimi giorni", "icon": "mdi:calendar-week", "unit_of_measurement": "giorni",
+            "giorni": settimana})
 
     async def sensori_loop(self):
         await asyncio.sleep(8)
@@ -196,7 +222,23 @@ class Famiglia:
                 log.exception("Errore nel controllo periodico")
             await asyncio.sleep(300)
 
+    async def avvisa_appuntamento(self, a, quando):
+        testo = f"{a['bambino']}: {quando}" + (f" alle {a['ora']}" if a["ora"] else "") + (f" · {a['luogo']}" if a["luogo"] else "")
+        if a["nota"]:
+            testo += f"\n{a['nota']}"
+        await self.notifica(f"{a['icona']} {a['titolo']}", testo, tag=f"fam_app_{a['id']}", gruppo="pediatra",
+                            azioni=[{"action": f"FAMAF_{a['id']}", "title": "✓ Fatto"}] if quando == "oggi" else None)
+
+    async def avvisi_appuntamenti(self, quali):
+        for a in appuntamenti(self.db, anche_fatti=False):
+            for giorni, quando in quali:
+                k = f"app:{a['id']}:{a['data']}:{giorni}"
+                if a["giorni"] == giorni and not self.db.avviso_inviato(k):
+                    self.db.segna_avviso(k)
+                    await self.avvisa_appuntamento(a, quando)
+
     async def avvisi_sera(self):
+        await self.avvisi_appuntamenti([(1, "domani")])
         domani = date.today() + timedelta(days=1)
         avvisi = self.db.avvisi_del(domani)
         ch = self.db.chiusura(domani)
@@ -207,6 +249,7 @@ class Famiglia:
                                 tag="fam_avvisi_asilo")
 
     async def avvisi_scadenze(self):
+        await self.avvisi_appuntamenti([(0, "oggi"), (7, "tra una settimana")])
         for s in self.db.scadenze():
             soglie = sorted({int(x) for x in re.findall(r"\d+", s["avvisi"] or "")} | {0}, reverse=True)
             for soglia in soglie:
@@ -227,6 +270,11 @@ class Famiglia:
 
     async def on_azione(self, data):
         a = data.get("action") or ""
+        if a.startswith("FAMAF_"):
+            self.db.x("UPDATE appuntamenti SET fatto = 1 WHERE id = ?", (int(a[6:]),))
+            await self.notifica("✓ Fatto", "Segnato nell'app Famiglia.", tag=f"fam_app_{a[6:]}", gruppo="pediatra")
+            self.cambiato()
+            return
         if a.startswith("FAMSR_"):
             s = self.db.rinnova_scadenza(int(a[6:]))
             if s:
@@ -533,6 +581,68 @@ button{{margin-top:24px;padding:12px 18px;border-radius:12px;border:0;background
 <button onclick="window.print()">Stampa o salva in PDF</button></body></html>"""
         return web.Response(text=html, content_type="text/html")
 
+    # --- pediatra e vaccini ----------------------------------------------
+    async def pediatra(request):
+        return web.json_response({"appuntamenti": appuntamenti(db), "tipi": TIPI_APPUNTAMENTO,
+                                  "libretto": db.q("SELECT * FROM libretto ORDER BY bambino, creato DESC")})
+
+    async def salva_appuntamento(request):
+        aid = int(request.match_info.get("id", 0)) or None
+        d = await corpo(request)
+        bambino = (d.get("bambino") or "").strip()[:40]
+        titolo = (d.get("titolo") or "").strip()[:80]
+        giorno = data_iso(d.get("data"))
+        tipo = d.get("tipo") if d.get("tipo") in TIPI_APPUNTAMENTO else "visita"
+        if not bambino or not titolo or not giorno:
+            raise ApiError(400, "Indica bambino, cosa e quando")
+        ora_v = ora_hhmm(d.get("ora")) if d.get("ora") else None
+        vals = (bambino, tipo, titolo, giorno, ora_v, (d.get("luogo") or "").strip()[:80] or None, (d.get("nota") or "").strip()[:300] or None,
+                1 if d.get("fatto") in (True, 1, "1", "true") else 0)
+        if aid:
+            db.x("UPDATE appuntamenti SET bambino=?, tipo=?, titolo=?, data=?, ora=?, luogo=?, nota=?, fatto=? WHERE id = ?", vals + (aid,))
+        else:
+            db.x("INSERT INTO appuntamenti(bambino, tipo, titolo, data, ora, luogo, nota, fatto, creato) VALUES (?,?,?,?,?,?,?,?,?)",
+                 vals + (datetime.now().isoformat(timespec="seconds"),))
+            await fam.evento_calendario(f"{TIPI_APPUNTAMENTO[tipo]} {bambino}: {titolo}", giorno, ora_v,
+                                        (datetime.strptime(ora_v, "%H:%M") + timedelta(hours=1)).strftime("%H:%M") if ora_v else None, vals[5])
+        fam.cambiato()
+        return web.json_response({"appuntamenti": appuntamenti(db)})
+
+    async def elimina_appuntamento(request):
+        db.x("DELETE FROM appuntamenti WHERE id = ?", (int(request.match_info["id"]),))
+        fam.cambiato()
+        return web.json_response({"appuntamenti": appuntamenti(db)})
+
+    async def carica_libretto(request):
+        d = await corpo(request)
+        m = re.match(r"data:image/(jpeg|png|webp);base64,(.+)", d.get("dati") or "", re.S)
+        bambino = (d.get("bambino") or "").strip()[:40]
+        if not m or not bambino:
+            raise ApiError(400, "Scegli il bambino e una foto")
+        contenuto = base64.b64decode(m.group(2))
+        if len(contenuto) > 8_000_000:
+            raise ApiError(413, "Foto troppo grande")
+        LIBRETTI_DIR.mkdir(parents=True, exist_ok=True)
+        nome = f"{uuid.uuid4().hex}.{'jpg' if m.group(1) == 'jpeg' else m.group(1)}"
+        (LIBRETTI_DIR / nome).write_bytes(contenuto)
+        db.x("INSERT INTO libretto(bambino, file, nota, creato) VALUES (?,?,?,?)",
+             (bambino, nome, (d.get("nota") or "").strip()[:120] or None, datetime.now().isoformat(timespec="seconds")))
+        return web.json_response({"libretto": db.q("SELECT * FROM libretto ORDER BY bambino, creato DESC")})
+
+    async def elimina_libretto(request):
+        r = db.one("SELECT * FROM libretto WHERE id = ?", (int(request.match_info["id"]),))
+        if r:
+            (LIBRETTI_DIR / r["file"]).unlink(missing_ok=True)
+            db.x("DELETE FROM libretto WHERE id = ?", (r["id"],))
+        return web.json_response({"libretto": db.q("SELECT * FROM libretto ORDER BY bambino, creato DESC")})
+
+    async def foto_libretto(request):
+        nome = request.match_info["nome"]
+        f = LIBRETTI_DIR / nome
+        if not re.fullmatch(r"[0-9a-f]{32}\.(jpg|png|webp)", nome) or not f.exists():
+            raise web.HTTPNotFound()
+        return web.FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
+
     # --- scadenze ---------------------------------------------------------
     async def scadenze(request):
         return web.json_response(db.scadenze())
@@ -594,6 +704,13 @@ button{{margin-top:24px;padding:12px 18px;border-radius:12px;border:0;background
     r.add_delete("/api/turni/{id:\\d+}", elimina_turno)
     r.add_get("/api/pagamenti", pagamenti)
     r.add_get("/riepilogo", riepilogo_stampa)
+    r.add_get("/api/pediatra", pediatra)
+    r.add_post("/api/pediatra", salva_appuntamento)
+    r.add_put("/api/pediatra/{id:\\d+}", salva_appuntamento)
+    r.add_delete("/api/pediatra/{id:\\d+}", elimina_appuntamento)
+    r.add_post("/api/libretto", carica_libretto)
+    r.add_delete("/api/libretto/{id:\\d+}", elimina_libretto)
+    r.add_get("/libretto/{nome}", foto_libretto)
     r.add_get("/api/scadenze", scadenze)
     r.add_post("/api/scadenze", salva_scadenza)
     r.add_put("/api/scadenze/{id:\\d+}", salva_scadenza)

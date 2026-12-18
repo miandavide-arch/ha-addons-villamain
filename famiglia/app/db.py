@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS scadenze(
   id INTEGER PRIMARY KEY, titolo TEXT NOT NULL, icona TEXT NOT NULL DEFAULT '📌', persona TEXT, data TEXT NOT NULL,
   avvisi TEXT NOT NULL DEFAULT '30,7,1', ripeti_mesi INTEGER, nota TEXT, attiva INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS appuntamenti(
+  id INTEGER PRIMARY KEY, bambino TEXT NOT NULL, tipo TEXT NOT NULL DEFAULT 'visita', titolo TEXT NOT NULL,
+  data TEXT NOT NULL, ora TEXT, luogo TEXT, nota TEXT, fatto INTEGER NOT NULL DEFAULT 0, creato TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS libretto(
+  id INTEGER PRIMARY KEY, bambino TEXT NOT NULL, file TEXT NOT NULL, nota TEXT, creato TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS avvisi_inviati(chiave TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv(chiave TEXT PRIMARY KEY, valore TEXT);
 """
@@ -243,6 +250,24 @@ class Store:
         else:
             self.x("UPDATE scadenze SET attiva = 0 WHERE id = ?", (sid,))
         return self.one("SELECT * FROM scadenze WHERE id = ?", (sid,))
+
+
+TIPI_APPUNTAMENTO = {"bilancio": "🩺", "vaccino": "💉", "visita": "👩‍⚕️", "altro": "📋"}
+
+
+def appuntamenti(store, bambino=None, anche_fatti=True):
+    sql, args = "SELECT * FROM appuntamenti WHERE 1=1", []
+    if bambino:
+        sql += " AND bambino = ?"
+        args.append(bambino)
+    if not anche_fatti:
+        sql += " AND fatto = 0"
+    righe = store.q(sql + " ORDER BY fatto, data, ora", args)
+    oggi = date.today()
+    for r in righe:
+        r["giorni"] = (date.fromisoformat(r["data"]) - oggi).days
+        r["icona"] = TIPI_APPUNTAMENTO.get(r["tipo"], "📋")
+    return righe
 
 
 def righe(testo):
