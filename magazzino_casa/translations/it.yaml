@@ -1,7 +1,7 @@
 configuration:
   notify_service:
     name: Servizio di notifica
-    description: Dove arrivano gli avvisi (es. notify.mobile_app_oppo_find_x9)
+    description: Dove arrivano gli avvisi (es. notify.mobile_app_nome_telefono)
   shopping_list_entity:
     name: Lista della spesa
     description: Entità todo della lista spesa di Alexa (integrazione Alexa Devices)
@@ -32,3 +32,36 @@ configuration:
   dominio_amazon:
     name: Amazon
     description: Sito Amazon per i link di acquisto
+  chi_paga:
+    name: Chi paga
+    description: Nomi separati da virgola (come compaiono negli estratti conto), per le spese e il saldo tra voi
+  fornitori_bollette:
+    name: Fornitori delle bollette
+    description: Parole nel mittente o nell'oggetto delle mail che sono bollette
+  sensore_prelievo_rete:
+    name: Sensore energia prelevata dalla rete (kWh)
+    description: Per confrontare la bolletta della luce con i consumi reali
+  sensore_immissione_rete:
+    name: Sensore energia immessa in rete (kWh)
+  sensore_produzione_fv:
+    name: Sensore produzione fotovoltaico (kWh)
+  sensore_ricarica_auto:
+    name: Sensore energia ricaricata in auto (kWh)
+  sensore_km_auto:
+    name: Sensore chilometri dell'auto (contachilometri)
+  sensore_potenza_frigo:
+    name: Sensore potenza del frigo (W)
+  sensore_potenza_congelatore:
+    name: Sensore potenza del congelatore (W)
+  minuti_allarme_frigo:
+    name: Allarme frigo dopo (minuti)
+    description: Avviso se frigo o congelatore non assorbono corrente per questi minuti
+  prezzo_kwh_default:
+    name: Prezzo energia di riserva (€/kWh)
+    description: Usato finché non c'è una bolletta della luce con i kWh
+  bambini:
+    name: Bambini (sezione Salute)
+    description: Nomi separati da virgola; data di nascita e peso si mettono nell'app
+  comuni_farmacie:
+    name: Comuni per la farmacia di turno
+    description: Come negli indirizzi di torrinomedica.it, separati da virgola (es. monza, sesto-san-giovanni)
