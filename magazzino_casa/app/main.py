@@ -19,9 +19,10 @@ from errori import ApiError, estrai_json
 import estratti
 from conti import Conti
 from salute import Salute
+from casa import Casa
 from ha import HAClient
 
-VERSION = "2.2.1"
+VERSION = "2.3.0"
 DATA_DIR = Path(os.environ.get("MAG_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 FOTO_DIR = DATA_DIR / "foto"
@@ -53,6 +54,11 @@ OPZIONI_DEFAULT = {
     "prezzo_kwh_default": 0.3,
     "bambini": "",
     "comuni_farmacie": "",
+    "ora_menu_settimana": "19:00",
+    "sensore_potenza_rete": "",
+    "sensore_batteria": "",
+    "soglia_surplus_w": 1500,
+    "soglia_batteria": 90,
 }
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -153,6 +159,7 @@ class Magazzino:
         self._lock_ricette = asyncio.Lock()
         self.conti = Conti(self)
         self.salute = Salute(self, DATA_DIR / "foglietti")
+        self.casa = Casa(self)
 
     @staticmethod
     def _leggi_opzioni():
@@ -178,7 +185,8 @@ class Magazzino:
         info = await self.ha.supervisor_get("/addons/self/info")
         if info and info.get("slug"):
             self.panel_url = f"/hassio/ingress/{info['slug']}"
-        self._task = [asyncio.create_task(self.pianificatore()), asyncio.create_task(self.aggiorna_sensori_loop())]
+        self._task = [asyncio.create_task(self.pianificatore()), asyncio.create_task(self.aggiorna_sensori_loop()),
+                      asyncio.create_task(self.ciclo_terapie())]
         log.info("Magazzino Casa %s avviato. Opzioni: %s", VERSION, self.opt)
 
     async def ferma(self, app):
@@ -334,6 +342,31 @@ class Magazzino:
                     await self.notifica(f"✓ {p['nome']}", "Aggiunto alla lista della spesa.", tag=f"mag_s_{pid}")
                 except Exception as e:
                     await self.notifica(f"⚠️ {p['nome']}", f"Non sono riuscito ad aggiungerlo alla spesa: {e}", tag=f"mag_s_{pid}")
+        elif azione == "MAGMENU_SPESA":
+            n = 0
+            for v in self.casa.da_comprare():
+                try:
+                    await self.aggiungi_spesa(v)
+                    n += 1
+                except Exception as e:
+                    log.warning("Voce %s non aggiunta: %s", v, e)
+            await self.notifica("🛒 Lista della spesa", f"Aggiunte {n} cose per le cene della settimana.", tag="mag_menu", gruppo="ricette")
+        elif azione.startswith("MAGTD_") or azione.startswith("MAGTR_"):
+            try:
+                did = int(azione[6:])
+            except ValueError:
+                return
+            if azione.startswith("MAGTD_"):
+                try:
+                    d = self.salute.terapie.conferma(did)
+                except ApiError:
+                    return
+                await self.notifica(f"✓ {d['farmaco']}", f"Segnata alle {datetime.now():%H:%M} nel diario di {d['persona']}.",
+                                    tag=f"mag_t_{did}", gruppo="terapie")
+            else:
+                self.salute.terapie.rimanda(did)
+                await self.ha.notify(self.opt["notify_service"], "", "clear_notification", {"tag": f"mag_t_{did}"})
+            self.cambiato()
         elif azione.startswith("MAGPF_") or azione.startswith("MAGPR_"):
             try:
                 rid = int(azione[6:])
@@ -353,6 +386,35 @@ class Magazzino:
                 self.db.rimanda_promemoria(rid, 1)
                 await self.notifica(f"⏭ {r['nome']}", "Te lo ricordo domani.", tag=f"mag_p_{rid}", gruppo="promemoria")
             self.cambiato()
+
+    # --- terapie -------------------------------------------------------
+    async def avvisa_dose(self, d, tipo):
+        chi = "" if d["persona"] == "Adulto" else f"{d['persona']}: "
+        ora_d = d["previsto"][11:16]
+        if tipo == "scaduta":
+            await self.notifica(f"⚠️ {chi}{d['farmaco']}", f"Dose delle {ora_d} non confermata. Se l'hai data, segnala dall'app.",
+                                tag=f"mag_t_{d['id']}", gruppo="terapie",
+                                azioni=[{"action": f"MAGTD_{d['id']}", "title": "L'ho data"}])
+            return
+        testo = f"Ore {ora_d}" + (f" · {d['quantita']}" if d["quantita"] else "") + f" · dose {d['numero']} di {d['totale']}"
+        if d["avvisi"] > 1:
+            testo += f" · {d['avvisi']}º avviso"
+        await self.notifica(f"💊 {chi}{d['farmaco']}", testo, tag=f"mag_t_{d['id']}", gruppo="terapie",
+                            azioni=[{"action": f"MAGTD_{d['id']}", "title": "✓ Dato"},
+                                    {"action": f"MAGTR_{d['id']}", "title": "Tra 15 min"}])
+
+    async def ciclo_terapie(self):
+        await asyncio.sleep(15)
+        while True:
+            try:
+                for d, tipo in self.salute.terapie.da_avvisare():
+                    await self.avvisa_dose(d, tipo)
+                    self.cambiato()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Errore nelle terapie")
+            await asyncio.sleep(60)
 
     # --- scorte, esaurimento, scadenze, promemoria ---------------------
     async def controlla_scorte(self, ids=None):
@@ -427,6 +489,17 @@ class Magazzino:
                     await self.conti.controlla_ricorrenti()
                     await self.conti.controlla_budget()
                     await self.conti.resoconto_mensile()
+                await self.casa.controlla_surplus()
+                if adesso.weekday() == 6 and ora_passata(self.opt["ora_menu_settimana"], adesso) and not self.db.avviso_inviato(f"menu:{giorno}"):
+                    self.db.segna_avviso(f"menu:{giorno}")
+                    await self.casa.notifica_menu()
+                if str(self.opt.get("comuni_farmacie") or "").strip() and adesso.minute < 5:
+                    try:
+                        st = await self.ha.get_state("zone.home")
+                        a = (st or {}).get("attributes") or {}
+                        await self.salute.farmacie_di_turno((a["latitude"], a["longitude"]) if a.get("latitude") else None)
+                    except Exception as e:
+                        log.info("Farmacie di turno non aggiornate: %s", e)
                 if ora_passata(self.opt["ora_ricette"], adesso) and not self.db.avviso_inviato(f"ricette:{giorno}"):
                     self.db.segna_avviso(f"ricette:{giorno}")
                     await self.notifica_ricette()
@@ -476,6 +549,25 @@ class Magazzino:
         await self.ha.set_state("sensor.magazzino_spesa_mese", r["spesa_mese"], {
             "friendly_name": "Magazzino – spesa del mese", "icon": "mdi:cart-outline",
             "unit_of_measurement": "€", "device_class": "monetary"})
+        dosi = [d for d in self.salute.terapie.oggi() if d["stato"] == "attesa"]
+        await self.ha.set_state("sensor.magazzino_terapie_oggi", len(dosi), {
+            "friendly_name": "Salute – dosi ancora da dare oggi", "icon": "mdi:pill", "unit_of_measurement": "dosi",
+            "elenco": [f"{d['previsto'][11:16]} {'' if d['persona'] == 'Adulto' else d['persona'] + ': '}{d['farmaco']}" for d in dosi],
+            "frase": ("Oggi: " + "; ".join(f"{d['farmaco']} alle {d['previsto'][11:16]}" for d in dosi) + ".") if dosi else "Nessuna terapia da dare oggi."})
+        frase = await self.casa.frase_giornata(r)
+        farm = self.salute.ultima_di_turno
+        await self.ha.set_state("sensor.casa_giornata", datetime.now().strftime("%H:%M"), {
+            "friendly_name": "Casa – la giornata", "icon": "mdi:home-heart", "frase": frase,
+            "farmacia_di_turno": f"{farm['nome']} ({farm['comune']}) {farm['telefono']}" if farm else None})
+        try:
+            prev = self.casa.previsione()
+            if prev["totale_previsto"] is not None:
+                await self.ha.set_state("sensor.conti_previsione_fine_mese", prev["totale_previsto"], {
+                    "friendly_name": "Conti – saldo previsto a fine mese", "icon": "mdi:chart-timeline-variant",
+                    "unit_of_measurement": "€", "device_class": "monetary",
+                    "conti": {c["chi"]: c["previsto"] for c in prev["conti"]}, "fine_mese": prev["fine_mese"]})
+        except Exception as e:
+            log.info("Previsione non calcolata: %s", e)
 
     async def aggiorna_sensori_loop(self):
         await asyncio.sleep(10)
@@ -797,6 +889,8 @@ def crea_app():
             "offerte": offerte, "spesa_mese": r["spesa_mese"],
             "buoni_prezzi": [p for p in r["prodotti"] if p["buon_prezzo"]][:5],
             "ricette": ricette, "totale_prodotti": len(r["prodotti"]), "farmaci_scaduti": sum(1 for f in mag.salute.farmaci() if f["scaduto"] and f["giacenza"] > 0),
+            "dosi_oggi": [d for d in mag.salute.terapie.oggi() if d["stato"] == "attesa"][:3],
+            "menu_oggi": next((c for c in (mag.casa.menu() or {}).get("cene", []) if c.get("data") == date.today().isoformat()), None),
         })
 
     # --- magazzini ---
@@ -1145,9 +1239,52 @@ def crea_app():
     async def spese_scontrino(request):
         dati = await corpo(request)
         tipo, contenuto = _file_da_json(dati, ("image/jpeg", "application/pdf"))
-        sid = await mag.conti.leggi_scontrino(contenuto, "pdf" if tipo == "application/pdf" else "jpg",
-                                              (dati.get("chi") or "").strip() or mag.conti.persone[0])
-        return web.json_response(db.one(sp._SEL + " WHERE sp.id = ?", (sid,)))
+        sid, righe = await mag.conti.leggi_scontrino(contenuto, "pdf" if tipo == "application/pdf" else "jpg",
+                                                     (dati.get("chi") or "").strip() or mag.conti.persone[0])
+        return web.json_response({**db.one(sp._SEL + " WHERE sp.id = ?", (sid,)), "righe": righe})
+
+    async def scontrino_righe(request):
+        sid = int(request.match_info["id"])
+        r = db.kv_get(f"scontrino_righe:{sid}")
+        return web.json_response({"righe": json.loads(r["valore"]) if r else [],
+                                  "caricato": (db.kv_get(f"scontrino_caricato:{sid}") or {}).get("valore")})
+
+    async def scontrino_carica(request):
+        sid = int(request.match_info["id"])
+        if db.kv_get(f"scontrino_caricato:{sid}"):
+            raise ApiError(409, "Questo scontrino è già stato caricato in magazzino")
+        dati = await corpo(request)
+        righe = dati.get("righe")
+        if not isinstance(righe, list) or not righe:
+            raise ApiError(400, "Nessuna riga da caricare")
+        esito = mag.casa.carica_righe(sid, righe)
+        await mag.controlla_scorte()
+        mag.cambiato()
+        return web.json_response(esito)
+
+    async def menu_settimana(request):
+        return web.json_response({"menu": mag.casa.menu(), "da_comprare": mag.casa.da_comprare()})
+
+    async def menu_genera(request):
+        m = await mag.casa.genera_menu()
+        return web.json_response({"menu": m, "da_comprare": mag.casa.da_comprare()})
+
+    async def menu_spesa(request):
+        voci = mag.casa.da_comprare()
+        aggiunte = 0
+        for v in voci:
+            try:
+                await mag.aggiungi_spesa(v)
+                aggiunte += 1
+            except Exception as e:
+                log.warning("Voce %s non aggiunta: %s", v, e)
+        return web.json_response({"aggiunte": aggiunte})
+
+    async def previsione(request):
+        return web.json_response(mag.casa.previsione())
+
+    async def giornata(request):
+        return web.json_response({"frase": await mag.casa.frase_giornata()})
 
     async def ricorrenti_lista(request):
         return web.json_response({"ricorrenti": sp.ricorrenti(), "suggeriti": sp.suggerisci_ricorrenti()})
@@ -1322,6 +1459,45 @@ def crea_app():
               (dati.get("nota") or "").strip()[:300] or None))
         return web.json_response({"diario": mag.salute.diario(giorni=int(dati.get("giorni") or 7))})
 
+    async def terapie_lista(request):
+        return web.json_response({"terapie": mag.salute.terapie.elenco(request.query.get("tutte") == "1"),
+                                  "oggi": mag.salute.terapie.oggi()})
+
+    async def terapie_crea(request):
+        tid = mag.salute.terapie.crea(await corpo(request))
+        mag.cambiato()
+        return web.json_response({"id": tid, "terapie": mag.salute.terapie.elenco()})
+
+    async def terapie_interrompi(request):
+        mag.salute.terapie.interrompi(int(request.match_info["id"]))
+        mag.cambiato()
+        return web.json_response({"terapie": mag.salute.terapie.elenco()})
+
+    async def terapie_elimina(request):
+        mag.salute.terapie.elimina(int(request.match_info["id"]))
+        mag.cambiato()
+        return web.json_response({"terapie": mag.salute.terapie.elenco()})
+
+    async def dose_azione(request):
+        did = int(request.match_info["id"])
+        dati = await corpo(request)
+        az = dati.get("azione")
+        if az == "data":
+            quando = None
+            if dati.get("quando"):
+                try:
+                    quando = datetime.fromisoformat(str(dati["quando"])[:16]).isoformat(timespec="minutes")
+                except ValueError:
+                    raise ApiError(400, "Ora non valida")
+            mag.salute.terapie.conferma(did, quando)
+        elif az == "saltata":
+            mag.salute.terapie.salta(did)
+        else:
+            raise ApiError(400, "Azione non valida")
+        await mag.ha.notify(mag.opt["notify_service"], "", "clear_notification", {"tag": f"mag_t_{did}"})
+        mag.cambiato()
+        return web.json_response({"terapie": mag.salute.terapie.elenco()})
+
     async def salute_diario_elimina(request):
         db.x("DELETE FROM diario_salute WHERE id = ?", (int(request.match_info["id"]),))
         return web.json_response({"ok": True})
@@ -1394,6 +1570,18 @@ def crea_app():
     r.add_delete("/api/salute/bambini/{id:\\d+}", salute_bambino_elimina)
     r.add_post("/api/salute/diario", salute_diario_aggiungi)
     r.add_delete("/api/salute/diario/{id:\\d+}", salute_diario_elimina)
+    r.add_get("/api/salute/terapie", terapie_lista)
+    r.add_get("/api/spese/scontrino/{id:\\d+}", scontrino_righe)
+    r.add_post("/api/spese/scontrino/{id:\\d+}/carica", scontrino_carica)
+    r.add_get("/api/menu", menu_settimana)
+    r.add_post("/api/menu", menu_genera)
+    r.add_post("/api/menu/spesa", menu_spesa)
+    r.add_get("/api/spese/previsione", previsione)
+    r.add_get("/api/giornata", giornata)
+    r.add_post("/api/salute/terapie", terapie_crea)
+    r.add_post("/api/salute/terapie/{id:\\d+}/interrompi", terapie_interrompi)
+    r.add_delete("/api/salute/terapie/{id:\\d+}", terapie_elimina)
+    r.add_post("/api/salute/dosi/{id:\\d+}", dose_azione)
     return app
 
 

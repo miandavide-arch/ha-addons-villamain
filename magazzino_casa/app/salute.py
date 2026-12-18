@@ -31,7 +31,21 @@ CREATE TABLE IF NOT EXISTS diario_salute(
   principio_attivo TEXT, quantita TEXT, nota TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_diario ON diario_salute(persona, quando);
+CREATE TABLE IF NOT EXISTS terapie(
+  id INTEGER PRIMARY KEY, persona TEXT NOT NULL, prodotto_id INTEGER REFERENCES prodotti(id) ON DELETE SET NULL,
+  farmaco TEXT NOT NULL, quantita TEXT, ogni_ore REAL NOT NULL, inizio TEXT NOT NULL, giorni INTEGER NOT NULL,
+  nota TEXT, attiva INTEGER NOT NULL DEFAULT 1, creata TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dosi_terapia(
+  id INTEGER PRIMARY KEY, terapia_id INTEGER NOT NULL REFERENCES terapie(id) ON DELETE CASCADE,
+  numero INTEGER NOT NULL, previsto TEXT NOT NULL, stato TEXT NOT NULL DEFAULT 'attesa',
+  avvisi INTEGER NOT NULL DEFAULT 0, prossimo_avviso TEXT, confermata TEXT, diario_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_dosi ON dosi_terapia(stato, previsto);
 """
+
+MAX_AVVISI = 3
+RIAVVISO_MIN = 15
 
 # segnali che richiedono un medico, non un farmaco di casa (controllo locale, prima dell'AI)
 ALLARMI = [
@@ -224,6 +238,8 @@ class Salute:
                 self.db.x("INSERT INTO bambini(nome) VALUES (?)", (nome,))
         self._cache_turni = (0, None)
         self.fonti = {}
+        self.terapie = Terapie(self)
+        self.ultima_di_turno = None
 
     # --- AIFA -----------------------------------------------------------
     async def aifa(self, query):
@@ -470,6 +486,129 @@ class Salute:
                         "prossimo_inizio": datetime.fromtimestamp(prossimo["inizio"]).isoformat(timespec="minutes") if prossimo else None,
                         "prossimo_fine": datetime.fromtimestamp(prossimo["fine"]).isoformat(timespec="minutes") if prossimo else None})
         out.sort(key=lambda f: (not f["di_turno"], f["km"] if f["km"] is not None else 999))
+        self.ultima_di_turno = next((f for f in out if f["di_turno"]), None)
         for f in out:
             f["mappa"] = f"https://www.google.com/maps/dir/?api=1&destination={f['lat']},{f['lon']}" if f["lat"] else None
         return out
+
+
+# ===================== TERAPIE =====================
+def _min(dt: datetime):
+    return dt.isoformat(timespec="minutes")
+
+
+class Terapie:
+    """Promemoria di una terapia: orari e quantità li scrive chi la imposta (da ricetta o foglietto), l'app non calcola dosi."""
+
+    def __init__(self, salute):
+        self.s = salute
+        self.db = salute.db
+
+    def crea(self, dati):
+        persona = (dati.get("persona") or "").strip()[:40]
+        farmaco = (dati.get("farmaco") or "").strip()[:80]
+        pid = int(dati["prodotto_id"]) if dati.get("prodotto_id") else None
+        if pid:
+            p = self.db.one("SELECT nome FROM prodotti WHERE id = ?", (pid,))
+            if not p:
+                raise ApiError(404, "Farmaco non trovato")
+            farmaco = farmaco or p["nome"]
+        if not persona or not farmaco:
+            raise ApiError(400, "Indica per chi e quale farmaco")
+        try:
+            ogni = float(str(dati.get("ogni_ore")).replace(",", "."))
+            giorni = int(dati.get("giorni"))
+            inizio = datetime.fromisoformat(str(dati.get("inizio"))[:16])
+        except (TypeError, ValueError):
+            raise ApiError(400, "Controlla ogni quante ore, per quanti giorni e la prima dose")
+        if not 1 <= ogni <= 168 or not 1 <= giorni <= 90:
+            raise ApiError(400, "Ogni 1–168 ore, per 1–90 giorni")
+        quantita = (dati.get("quantita") or "").strip()[:40] or None
+        with self.db.tx():
+            tid = self.db.x("INSERT INTO terapie(persona, prodotto_id, farmaco, quantita, ogni_ore, inizio, giorni, nota, creata) "
+                            "VALUES (?,?,?,?,?,?,?,?,?)",
+                            (persona, pid, farmaco, quantita, ogni, _min(inizio), giorni, (dati.get("nota") or "").strip()[:200] or None,
+                             _min(datetime.now()))).lastrowid
+            fine = inizio + timedelta(days=giorni)
+            t, n = inizio, 1
+            while t < fine and n <= 1000:
+                self.db.x("INSERT INTO dosi_terapia(terapia_id, numero, previsto) VALUES (?,?,?)", (tid, n, _min(t)))
+                t += timedelta(hours=ogni)
+                n += 1
+        return tid
+
+    def interrompi(self, tid):
+        self.db.x("UPDATE terapie SET attiva = 0 WHERE id = ?", (tid,))
+        self.db.x("UPDATE dosi_terapia SET stato = 'annullata' WHERE terapia_id = ? AND stato = 'attesa'", (tid,))
+
+    def elimina(self, tid):
+        self.db.x("DELETE FROM terapie WHERE id = ?", (tid,))
+
+    def elenco(self, tutte=False):
+        righe = self.db.q("SELECT * FROM terapie %s ORDER BY attiva DESC, inizio DESC LIMIT 30" % ("" if tutte else "WHERE attiva = 1"))
+        adesso = _min(datetime.now())
+        for t in righe:
+            dosi = self.db.q("SELECT * FROM dosi_terapia WHERE terapia_id = ? ORDER BY numero", (t["id"],))
+            t["totale"] = len(dosi)
+            t["date"] = sum(1 for d in dosi if d["stato"] == "data")
+            t["non_confermate"] = sum(1 for d in dosi if d["stato"] == "non_confermata")
+            t["prossima"] = next((d for d in dosi if d["stato"] == "attesa"), None)
+            t["in_corso"] = [d for d in dosi if d["stato"] in ("attesa", "non_confermata") and d["previsto"] <= adesso][-3:]
+            t["oggi"] = [d for d in dosi if d["previsto"][:10] == adesso[:10]]
+            if t["attiva"] and not t["prossima"] and not t["in_corso"]:
+                self.db.x("UPDATE terapie SET attiva = 0 WHERE id = ?", (t["id"],))
+                t["attiva"] = 0
+        return righe
+
+    def dose(self, did):
+        return self.db.one("SELECT d.*, t.persona, t.farmaco, t.quantita, t.prodotto_id, t.ogni_ore "
+                           "FROM dosi_terapia d JOIN terapie t ON t.id = d.terapia_id WHERE d.id = ?", (did,))
+
+    def conferma(self, did, quando=None):
+        d = self.dose(did)
+        if not d:
+            raise ApiError(404, "Dose non trovata")
+        if d["stato"] == "data":
+            return d
+        quando = quando or _min(datetime.now())
+        principio = (self.s.dettaglio(d["prodotto_id"]) or {}).get("principio_attivo") if d["prodotto_id"] else None
+        diario = self.db.x("INSERT INTO diario_salute(persona, quando, tipo, prodotto_id, farmaco, principio_attivo, quantita, nota) "
+                           "VALUES (?,?,?,?,?,?,?,?)",
+                           (d["persona"], quando, "farmaco", d["prodotto_id"], d["farmaco"], principio, d["quantita"],
+                            f"Terapia, dose {d['numero']} delle {d['previsto'][11:16]}")).lastrowid
+        self.db.x("UPDATE dosi_terapia SET stato = 'data', confermata = ?, diario_id = ? WHERE id = ?", (quando, diario, did))
+        return self.dose(did)
+
+    def salta(self, did):
+        self.db.x("UPDATE dosi_terapia SET stato = 'saltata' WHERE id = ? AND stato != 'data'", (did,))
+
+    def rimanda(self, did, minuti=RIAVVISO_MIN):
+        self.db.x("UPDATE dosi_terapia SET prossimo_avviso = ? WHERE id = ? AND stato = 'attesa'",
+                  (_min(datetime.now() + timedelta(minutes=minuti)), did))
+
+    def da_avvisare(self):
+        """Dosi arrivate all'ora: ritorna (dose, tipo) con tipo 'avviso' o 'scaduta'."""
+        adesso = datetime.now()
+        out = []
+        for d in self.db.q("SELECT d.*, t.persona, t.farmaco, t.quantita, (SELECT COUNT(*) FROM dosi_terapia x WHERE x.terapia_id = d.terapia_id) AS totale "
+                           "FROM dosi_terapia d JOIN terapie t ON t.id = d.terapia_id "
+                           "WHERE d.stato = 'attesa' AND t.attiva = 1 AND d.previsto <= ?", (_min(adesso),)):
+            if d["prossimo_avviso"] and d["prossimo_avviso"] > _min(adesso):
+                continue
+            if datetime.fromisoformat(d["previsto"]) < adesso - timedelta(hours=12):
+                self.db.x("UPDATE dosi_terapia SET stato = 'non_confermata' WHERE id = ?", (d["id"],))
+                continue
+            if d["avvisi"] >= MAX_AVVISI:
+                self.db.x("UPDATE dosi_terapia SET stato = 'non_confermata' WHERE id = ?", (d["id"],))
+                out.append((d, "scaduta"))
+            else:
+                self.db.x("UPDATE dosi_terapia SET avvisi = avvisi + 1, prossimo_avviso = ? WHERE id = ?",
+                          (_min(adesso + timedelta(minutes=RIAVVISO_MIN)), d["id"]))
+                d["avvisi"] += 1
+                out.append((d, "avviso"))
+        return out
+
+    def oggi(self):
+        oggi = date.today().isoformat()
+        return self.db.q("SELECT d.*, t.persona, t.farmaco, t.quantita FROM dosi_terapia d JOIN terapie t ON t.id = d.terapia_id "
+                         "WHERE t.attiva = 1 AND substr(d.previsto, 1, 10) = ? ORDER BY d.previsto", (oggi,))

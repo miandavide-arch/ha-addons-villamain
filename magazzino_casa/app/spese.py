@@ -134,6 +134,10 @@ class Spese:
         colonne = {r["name"] for r in store.q("PRAGMA table_info(categorie_spesa)")}
         if "tipo" not in colonne:
             store.x("ALTER TABLE categorie_spesa ADD COLUMN tipo TEXT NOT NULL DEFAULT 'uscita'")
+        col_imp = {r["name"] for r in store.q("PRAGMA table_info(importazioni)")}
+        if "saldo" not in col_imp:
+            store.x("ALTER TABLE importazioni ADD COLUMN saldo REAL")
+            store.x("ALTER TABLE importazioni ADD COLUMN saldo_data TEXT")
         if not store.one("SELECT id FROM categorie_spesa LIMIT 1"):
             for i, (nome, icona, colore, detr, escl) in enumerate(CATEGORIE_DEFAULT):
                 store.x("INSERT INTO categorie_spesa(nome, icona, colore, detraibile, esclusa, ordine) VALUES (?,?,?,?,?,?)",
@@ -223,6 +227,13 @@ class Spese:
     _SEL = ("SELECT sp.*, c.nome AS categoria, c.icona, c.colore, c.esclusa AS cat_esclusa, c.tipo AS cat_tipo, "
             "COALESCE(sp.detraibile, c.detraibile) AS detraibile_eff FROM spese sp LEFT JOIN categorie_spesa c ON c.id = sp.categoria_id")
 
+    def tra(self, dal, al, chi=None):
+        sql, args = self._SEL + " WHERE sp.data >= ? AND sp.data <= ?", [dal, al]
+        if chi:
+            sql += " AND sp.chi = ?"
+            args.append(chi)
+        return self.s.q(sql, args)
+
     def lista(self, mese=None, categoria_id=None, da_controllare=False, limite=500):
         sql, args = self._SEL + " WHERE 1=1", []
         if mese:
@@ -279,8 +290,9 @@ class Spese:
         for sid in ids:
             self.collega_bollette(sid)
             self.aggiorna_ricorrenti(sid)
-        self.s.x("INSERT INTO importazioni(tipo, intestatario, chi, nuovi, doppi, data) VALUES (?,?,?,?,?,?)",
-                 (tipo, estratto.get("intestatario"), chi, nuovi, doppi, ora()))
+        saldo_data = max((m["data"] for m in estratto["movimenti"]), default=None) if estratto.get("saldo_finale") is not None else None
+        self.s.x("INSERT INTO importazioni(tipo, intestatario, chi, nuovi, doppi, data, saldo, saldo_data) VALUES (?,?,?,?,?,?,?,?)",
+                 (tipo, estratto.get("intestatario"), chi, nuovi, doppi, ora(), estratto.get("saldo_finale"), saldo_data))
         return {"tipo": tipo, "chi": chi, "nuovi": nuovi, "doppi": doppi}
 
     def collega_carta_e_conto(self):

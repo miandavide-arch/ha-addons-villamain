@@ -135,7 +135,8 @@ class Conti:
         categorie = [c["nome"] for c in self.sp.categorie() if not c["esclusa"]]
         istruzioni = ("Leggi questo scontrino o fattura italiana. Rispondi SOLO con JSON: "
                       '{"data":"AAAA-MM-GG","importo":12.34,"negozio":"...","descrizione":"breve, es. spesa settimanale",'
-                      f'"categoria":"una tra: {", ".join(categorie)}","detraibile":false}}. '
+                      f'"categoria":"una tra: {", ".join(categorie)}","detraibile":false'
+                      + self.mag.casa.istruzioni_righe() + "}. "
                       "importo = totale pagato. detraibile = true solo per spese mediche/farmacia con codice fiscale, "
                       "rette scolastiche, assicurazioni o lavori in casa.")
         payload = {"task_name": "Scontrino Magazzino Casa", "instructions": istruzioni,
@@ -158,8 +159,11 @@ class Conti:
         sid = self.sp.aggiungi(d, imp, desc, cat, chi, "foto", allegato=nome)
         if dati.get("detraibile"):
             self.sp.modifica(sid, {"detraibile": 1})
+        righe = self.mag.casa.proposta_righe(dati.get("righe") or []) if isinstance(dati.get("righe"), list) else []
+        if righe:
+            self.mag.db.kv_set(f"scontrino_righe:{sid}", json.dumps(righe, ensure_ascii=False))
         await self.controlla_budget()
-        return sid
+        return sid, righe
 
     # --- budget -----------------------------------------------------------
     async def controlla_budget(self):
