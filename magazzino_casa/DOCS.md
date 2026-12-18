@@ -30,6 +30,18 @@ Il magazzino **Farmaci** funziona come gli altri (confezioni, scadenze, scorta m
 - **Bambini**: età e peso (aggiornalo ogni tanto), diario di febbre e farmaci dati, con l'ora dell'ultima dose dello stesso principio attivo.
 - **Farmacie di turno**: indica in `comuni_farmacie` i comuni vicini come compaiono negli indirizzi di torrinomedica.it (es. `sesto-san-giovanni`). Ordina per distanza dalla posizione di casa di Home Assistant. Prima di partire telefona: i turni possono cambiare.
 
+## Terapie
+
+In Salute → Terapie imposti farmaco, quantità, ogni quante ore e per quanti giorni (da ricetta o foglietto: l'app non calcola nulla). All'ora giusta arriva una notifica con «Dato» e «Tra 15 min»; senza risposta riavvisa ogni 15 minuti per 3 volte, poi la dose resta «non confermata». «Dato» la scrive nel diario.
+
+## Scontrino, cene della settimana, energia, previsione
+
+- **Scontrino**: dalla foto l'assistente AI legge anche le righe; l'app propone a quale prodotto abbinarle e ricorda le scelte.
+- **Cene della settimana**: la domenica all'ora `ora_menu_settimana` arrivano 7 cene pensate su cosa c'è in casa e sul pranzo dell'asilo (sensore `sensor.asilo_menu_settimana` dell'app Famiglia).
+- **Sole in più**: con `sensore_potenza_rete` (W, positivo quando immetti) e `sensore_batteria` (%) arriva un avviso al giorno quando conviene accendere gli elettrodomestici.
+- **Previsione di fine mese**: parte dal saldo dell'ultimo estratto Cassa Rurale importato.
+- **Riepilogo della giornata**: `sensor.casa_giornata`, attributo `frase`, da far leggere ad Alexa.
+
 ## Installazione
 
 1. Impostazioni → App → Installa app → ⋮ → **Repository** → `https://github.com/miandavide-arch/ha-addons-villamain`

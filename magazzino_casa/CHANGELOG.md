@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.0
+- Terapie: promemoria a orari fissi con «Dato» e «Tra 15 min»; riavviso ogni 15 minuti per 3 volte, poi la dose resta «non confermata». «Dato» scrive nel diario.
+- Scontrino: oltre alla spesa, propone il carico in magazzino riga per riga, con abbinamenti che vengono ricordati.
+- Cene della settimana: la domenica sera 7 cene pensate su cosa c'è in casa e sul pranzo dell'asilo, con la lista di cosa comprare.
+- «Sole in più»: avviso quando immetti in rete e la batteria è carica.
+- Previsione del saldo a fine mese dall'ultimo estratto conto.
+- Sensori nuovi: casa_giornata (riepilogo della giornata da far leggere ad Alexa), magazzino_terapie_oggi, conti_previsione_fine_mese.
+
 ## 2.2.1
 - Farmacie di turno: mostrate tutte le farmacie dei comuni indicati (non solo quelle con turni in calendario).
 
