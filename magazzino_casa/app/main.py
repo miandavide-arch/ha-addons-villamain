@@ -1,6 +1,8 @@
-"""Magazzino Casa – add-on Home Assistant: scorte, scadenze, lista spesa Alexa, offerte Keepa."""
+"""Magazzino Casa – app per Home Assistant: magazzini di casa, scorte, scadenze, previsioni,
+lista spesa Alexa, offerte Keepa, promemoria, spesa mensile e ricette anti-spreco."""
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -12,10 +14,10 @@ from pathlib import Path
 
 from aiohttp import ClientSession, ClientTimeout, web
 
-from db import CATEGORIE, Store, arrotonda
+from db import Store, arrotonda
 from ha import HAClient
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 DATA_DIR = Path(os.environ.get("MAG_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 FOTO_DIR = DATA_DIR / "foto"
@@ -26,7 +28,12 @@ OPZIONI_DEFAULT = {
     "notify_service": "notify.mobile_app_oppo_find_x9",
     "shopping_list_entity": "todo.shopping_list",
     "giorni_preavviso_scadenza": 3,
-    "ora_controllo_scadenze": "09:00",
+    "giorni_anticipo_esaurimento": 5,
+    "ora_avvisi": "09:00",
+    "ora_ricette": "17:00",
+    "ai_task_entity": "",
+    "persone": 4,
+    "attrezzature": "forno, microonde, sous vide, forno a legna, griglia a gas",
     "keepa_mittente": "keepa.com",
     "dominio_amazon": "amazon.it",
 }
@@ -36,6 +43,7 @@ log = logging.getLogger("magazzino")
 
 ASIN_RE = re.compile(r"(?:/dp/|/gp/product/|/gp/aw/d/|[?&]asin=|product/\d{1,2}-)([A-Z0-9]{10})(?![A-Z0-9])", re.I)
 PREZZO_RE = re.compile(r"€\s*(\d[\d.,]*)|(\d[\d.,]*)\s*€")
+COLORE_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 class ApiError(Exception):
@@ -52,8 +60,7 @@ def norm(s):
 
 
 def fmt(v):
-    v = arrotonda(v or 0)
-    return str(v).replace(".", ",")
+    return str(arrotonda(v or 0)).replace(".", ",")
 
 
 def numero(v, campo, default=None, minimo=None):
@@ -103,14 +110,34 @@ def estrai_prezzo(testo):
 
 
 def giorni_testo(scadenza: str):
-    d = (date.fromisoformat(scadenza) - date.today()).days
+    s = date.fromisoformat(scadenza)
+    d = (s - date.today()).days
     if d < 0:
-        return f"scaduto il {date.fromisoformat(scadenza).strftime('%d/%m')}"
+        return f"scaduto il {s.strftime('%d/%m')}"
     if d == 0:
         return "scade oggi"
     if d == 1:
         return "scade domani"
-    return f"scade tra {d} giorni ({date.fromisoformat(scadenza).strftime('%d/%m')})"
+    return f"scade tra {d} giorni"
+
+
+def ora_passata(hhmm: str, adesso: datetime):
+    h, _, m = str(hhmm).partition(":")
+    return (adesso.hour, adesso.minute) >= (int(h), int(m or 0))
+
+
+def estrai_json(testo):
+    if isinstance(testo, (dict, list)):
+        return testo
+    testo = re.sub(r"^```(?:json)?|```$", "", (testo or "").strip(), flags=re.M).strip()
+    for apri, chiudi in (("{", "}"), ("[", "]")):
+        i, j = testo.find(apri), testo.rfind(chiudi)
+        if i != -1 and j > i:
+            try:
+                return json.loads(testo[i:j + 1])
+            except json.JSONDecodeError:
+                continue
+    raise ValueError("risposta non in formato JSON")
 
 
 class Magazzino:
@@ -126,6 +153,8 @@ class Magazzino:
         self._todo_pronto = False
         self._sopprimi: set[str] = set()
         self._task = None
+        self._sensori_sporchi = asyncio.Event()
+        self._lock_ricette = asyncio.Lock()
 
     @staticmethod
     def _leggi_opzioni():
@@ -133,7 +162,7 @@ class Magazzino:
         f = DATA_DIR / "options.json"
         if f.exists():
             try:
-                opt.update({k: v for k, v in json.loads(f.read_text()).items() if v not in (None, "")})
+                opt.update({k: v for k, v in json.loads(f.read_text()).items() if v is not None})
             except Exception as e:
                 log.error("options.json non leggibile: %s", e)
         return opt
@@ -145,31 +174,32 @@ class Magazzino:
         self.ha.on_event("imap_content", self.on_imap)
         self.ha.on_todo = self.on_todo
         await self.ha.start()
-        self.http = ClientSession(
-            headers={"User-Agent": f"MagazzinoCasa/{VERSION} (Home Assistant add-on)"},
-            timeout=ClientTimeout(total=15),
-        )
+        self.http = ClientSession(headers={"User-Agent": f"MagazzinoCasa/{VERSION} (Home Assistant app)"},
+                                  timeout=ClientTimeout(total=15))
         info = await self.ha.supervisor_get("/addons/self/info")
         if info and info.get("slug"):
             self.panel_url = f"/hassio/ingress/{info['slug']}"
-        self._task = asyncio.create_task(self.pianificatore())
+        self._task = [asyncio.create_task(self.pianificatore()), asyncio.create_task(self.aggiorna_sensori_loop())]
         log.info("Magazzino Casa %s avviato. Opzioni: %s", VERSION, self.opt)
 
     async def ferma(self, app):
-        if self._task:
-            self._task.cancel()
+        for t in self._task or []:
+            t.cancel()
         await self.ha.stop()
         if self.http:
             await self.http.close()
 
+    def cambiato(self):
+        self._sensori_sporchi.set()
+
     # --- notifiche -----------------------------------------------------
-    async def notifica(self, titolo, testo, tag=None, azioni=None, apri_app=True):
-        data = {}
+    async def notifica(self, titolo, testo, tag=None, azioni=None, gruppo="magazzino"):
+        data = {"group": gruppo, "channel": "Magazzino Casa"}
         if tag:
             data["tag"] = tag
         if azioni:
             data["actions"] = azioni
-        if apri_app and self.panel_url:
+        if self.panel_url:
             data["clickAction"] = self.panel_url
         await self.ha.notify(self.opt["notify_service"], titolo, testo, data)
 
@@ -182,6 +212,13 @@ class Magazzino:
 
     def link_keepa(self, asin):
         return f"https://keepa.com/#!product/{KEEPA_DOMINI.get(self.opt['dominio_amazon'], 8)}-{asin}"
+
+    def azioni_acquisto(self, p):
+        azioni = [{"action": f"MAGS_{p['id']}", "title": "Aggiungi alla spesa"}]
+        link = self.link_amazon(p)
+        if link:
+            azioni.append({"action": "URI", "title": "Vedi su Amazon", "uri": link})
+        return azioni
 
     # --- lista della spesa ---------------------------------------------
     async def voci_spesa(self):
@@ -245,14 +282,10 @@ class Magazzino:
         did = self.db.nuova_domanda(p["id"], voce)
         await self.notifica(
             f"🛒 Comprato: {p['nome']}",
-            f"Quanti ne carico in magazzino ({p['unita']})? Ora ne hai {fmt(p['giacenza'])}. "
-            "Per indicare la scadenza caricalo dall'app.",
+            f"Quanti ne carico ({p['unita']})? Ora ne hai {fmt(p['giacenza'])}. Per scadenza e prezzo caricalo dall'app.",
             tag=f"mag_q_{did}",
-            azioni=[
-                {"action": f"MAGQ_{did}_1", "title": "1"},
-                {"action": f"MAGQ_{did}_2", "title": "2"},
-                {"action": "REPLY", "title": "Altro numero"},
-            ],
+            azioni=[{"action": f"MAGQ_{did}_1", "title": "1"}, {"action": f"MAGQ_{did}_2", "title": "2"},
+                    {"action": "REPLY", "title": "Altro numero"}],
         )
 
     async def rispondi_quantita(self, did, quantita):
@@ -269,6 +302,7 @@ class Magazzino:
         await self.notifica(f"✓ Caricato: {p['nome']}", f"+{fmt(quantita)} {p['unita']}, ora ne hai {fmt(p['giacenza'])}.",
                             tag=f"mag_q_{did}")
         await self.controlla_scorte([p["id"]])
+        self.cambiato()
 
     async def on_azione_notifica(self, data):
         azione = data.get("action") or ""
@@ -301,36 +335,61 @@ class Magazzino:
                     await self.notifica(f"✓ {p['nome']}", "Aggiunto alla lista della spesa.", tag=f"mag_s_{pid}")
                 except Exception as e:
                     await self.notifica(f"⚠️ {p['nome']}", f"Non sono riuscito ad aggiungerlo alla spesa: {e}", tag=f"mag_s_{pid}")
+        elif azione.startswith("MAGPF_") or azione.startswith("MAGPR_"):
+            try:
+                rid = int(azione[6:])
+            except ValueError:
+                return
+            r = self.db.promemoria_uno(rid)
+            if not r:
+                return
+            if azione.startswith("MAGPF_"):
+                esito = self.db.promemoria_fatto(rid)
+                testo = f"Fatto. Prossima volta tra {r['ogni_giorni']} giorni."
+                if esito and esito["scaricato"]:
+                    testo += f" Scaricato {fmt(esito['scaricato'])} {r['prodotto_unita'] or ''} di {r['prodotto']}."
+                    await self.controlla_scorte([esito["prodotto_id"]])
+                await self.notifica(f"✓ {r['nome']}", testo, tag=f"mag_p_{rid}", gruppo="promemoria")
+            else:
+                self.db.rimanda_promemoria(rid, 1)
+                await self.notifica(f"⏭ {r['nome']}", "Te lo ricordo domani.", tag=f"mag_p_{rid}", gruppo="promemoria")
+            self.cambiato()
 
-    # --- scorte e scadenze ---------------------------------------------
+    # --- scorte, esaurimento, scadenze, promemoria ---------------------
     async def controlla_scorte(self, ids=None):
+        anticipo = int(self.opt["giorni_anticipo_esaurimento"])
         for p in self.db.prodotti(ids):
-            chiave = f"scorta:{p['id']}"
+            k_scorta, k_esaur = f"scorta:{p['id']}", f"esaur:{p['id']}"
+            in_esaurimento = p["giorni_rimasti"] is not None and p["giacenza"] > 0 and p["giorni_rimasti"] <= anticipo
             if not p["sotto_scorta"]:
-                self.db.cancella_avviso(chiave)
-                continue
-            if self.db.avviso_inviato(chiave):
-                continue
-            self.db.segna_avviso(chiave)
-            if await self.in_lista(p):
-                continue
-            azioni = [{"action": f"MAGS_{p['id']}", "title": "Aggiungi alla spesa"}]
-            link = self.link_amazon(p)
-            if link:
-                azioni.append({"action": "URI", "title": "Vedi su Amazon", "uri": link})
-            await self.notifica(
-                f"📦 Scorta bassa: {p['nome']}",
-                f"Rimasti {fmt(p['giacenza'])} {p['unita']} (avviso a {fmt(p['scorta_min'])}). Lo aggiungo alla lista della spesa?",
-                tag=f"mag_s_{p['id']}",
-                azioni=azioni,
-            )
+                self.db.cancella_avviso(k_scorta)
+            if not in_esaurimento:
+                self.db.cancella_avviso(k_esaur)
+            if p["sotto_scorta"] and not self.db.avviso_inviato(k_scorta):
+                self.db.segna_avviso(k_scorta)
+                self.db.segna_avviso(k_esaur)
+                if not await self.in_lista(p):
+                    await self.notifica(
+                        f"{p['magazzino_icona'] or '📦'} Scorta bassa: {p['nome']}",
+                        f"Rimasti {fmt(p['giacenza'])} {p['unita']} (avviso a {fmt(p['scorta_min'])}). Lo aggiungo alla spesa?",
+                        tag=f"mag_s_{p['id']}", azioni=self.azioni_acquisto(p))
+            elif in_esaurimento and not p["sotto_scorta"] and not self.db.avviso_inviato(k_esaur):
+                self.db.segna_avviso(k_esaur)
+                if not await self.in_lista(p):
+                    g = p["giorni_rimasti"]
+                    quando = "oggi" if g <= 0 else "domani" if g == 1 else f"tra circa {g} giorni"
+                    await self.notifica(
+                        f"⏳ Sta per finire: {p['nome']}",
+                        f"Al ritmo di consumo attuale finisce {quando} ({fmt(p['giacenza'])} {p['unita']} rimasti). "
+                        "Ordinalo ora per non restare senza.",
+                        tag=f"mag_s_{p['id']}", azioni=self.azioni_acquisto(p))
 
     async def controlla_scadenze(self):
         entro = date.today() + timedelta(days=int(self.opt["giorni_preavviso_scadenza"]))
         nuovi = [l for l in self.db.lotti_in_scadenza(entro) if not self.db.avviso_inviato(f"scad:{l['id']}")]
         if not nuovi:
             return
-        righe = [f"• {l['nome']} ({fmt(l['quantita'])} {l['unita']}{', ' + l['posizione'] if l['posizione'] else ''}): {giorni_testo(l['scadenza'])}"
+        righe = [f"• {l['nome']} ({fmt(l['quantita'])} {l['unita']}, {l['magazzino'] or '—'}): {giorni_testo(l['scadenza'])}"
                  for l in nuovi[:8]]
         if len(nuovi) > 8:
             righe.append(f"…e altri {len(nuovi) - 8}")
@@ -338,23 +397,165 @@ class Magazzino:
         for l in nuovi:
             self.db.segna_avviso(f"scad:{l['id']}")
 
+    async def controlla_promemoria(self):
+        oggi = date.today().isoformat()
+        for r in self.db.promemoria():
+            if r["giorni"] > 0:
+                continue
+            chiave = f"prom:{r['id']}:{oggi}"
+            if self.db.avviso_inviato(chiave):
+                continue
+            self.db.segna_avviso(chiave)
+            testo = "È il momento." if r["giorni"] == 0 else f"In ritardo di {-r['giorni']} giorni."
+            if r["prodotto"]:
+                testo += f" Userà {fmt(r['quantita_prodotto'])} {r['prodotto_unita']} di {r['prodotto']} dal magazzino."
+            await self.notifica(f"{r['icona']} {r['nome']}", testo, tag=f"mag_p_{r['id']}", gruppo="promemoria",
+                                azioni=[{"action": f"MAGPF_{r['id']}", "title": "✓ Fatto"},
+                                        {"action": f"MAGPR_{r['id']}", "title": "Domani"}])
+
     async def pianificatore(self):
         await asyncio.sleep(20)
         while True:
             try:
                 await self.controlla_scorte()
                 adesso = datetime.now()
-                h, _, m = str(self.opt["ora_controllo_scadenze"]).partition(":")
-                chiave = f"giro:{adesso.date().isoformat()}"
-                if (adesso.hour, adesso.minute) >= (int(h), int(m or 0)) and not self.db.avviso_inviato(chiave):
-                    self.db.segna_avviso(chiave)
+                giorno = adesso.date().isoformat()
+                if ora_passata(self.opt["ora_avvisi"], adesso) and not self.db.avviso_inviato(f"giro:{giorno}"):
+                    self.db.segna_avviso(f"giro:{giorno}")
                     await self.controlla_scadenze()
+                    await self.controlla_promemoria()
+                if ora_passata(self.opt["ora_ricette"], adesso) and not self.db.avviso_inviato(f"ricette:{giorno}"):
+                    self.db.segna_avviso(f"ricette:{giorno}")
+                    await self.notifica_ricette()
                 self.db.pulizia()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("Errore nel controllo periodico")
             await asyncio.sleep(300)
+
+    # --- sensori per Home Assistant / Echo Show ------------------------
+    def riepilogo(self):
+        prodotti = self.db.prodotti()
+        anticipo = int(self.opt["giorni_anticipo_esaurimento"])
+        preavviso = int(self.opt["giorni_preavviso_scadenza"])
+        sotto = [p for p in prodotti if p["sotto_scorta"]]
+        esaur = [p for p in prodotti if not p["sotto_scorta"] and p["giorni_rimasti"] is not None
+                 and p["giacenza"] > 0 and p["giorni_rimasti"] <= anticipo]
+        scad = self.db.lotti_in_scadenza(date.today() + timedelta(days=preavviso))
+        prom = [r for r in self.db.promemoria() if r["giorni"] <= 0]
+        mese = date.today().strftime("%Y-%m")
+        spesa_mese = round(sum(r["totale"] for r in self.db.spesa_mensile(1) if r["mese"] == mese), 2)
+        return {"prodotti": prodotti, "sotto": sotto, "esaur": esaur, "scad": scad, "prom": prom, "spesa_mese": spesa_mese}
+
+    async def pubblica_sensori(self):
+        r = self.riepilogo()
+        sensori = {
+            "sensor.magazzino_sotto_scorta": (len(r["sotto"]), "Magazzino – sotto scorta", "mdi:package-variant-remove",
+                                              [f"{p['nome']} ({fmt(p['giacenza'])} {p['unita']})" for p in r["sotto"]], "prodotti"),
+            "sensor.magazzino_in_esaurimento": (len(r["esaur"]), "Magazzino – sta per finire", "mdi:timer-sand",
+                                                [f"{p['nome']} (~{p['giorni_rimasti']} gg)" for p in r["esaur"]], "prodotti"),
+            "sensor.magazzino_in_scadenza": (len(r["scad"]), "Magazzino – in scadenza", "mdi:calendar-alert",
+                                             [f"{l['nome']}: {giorni_testo(l['scadenza'])}" for l in r["scad"]], "prodotti"),
+            "sensor.magazzino_promemoria": (len(r["prom"]), "Magazzino – promemoria da fare", "mdi:bell-ring-outline",
+                                            [f"{x['icona']} {x['nome']}" for x in r["prom"]], "promemoria"),
+        }
+        for eid, (stato, nome, icona, elenco, unita) in sensori.items():
+            await self.ha.set_state(eid, stato, {"friendly_name": nome, "icon": icona, "elenco": elenco,
+                                                 "unit_of_measurement": unita})
+        await self.ha.set_state("sensor.magazzino_spesa_mese", r["spesa_mese"], {
+            "friendly_name": "Magazzino – spesa del mese", "icon": "mdi:cart-outline",
+            "unit_of_measurement": "€", "device_class": "monetary"})
+
+    async def aggiorna_sensori_loop(self):
+        await asyncio.sleep(10)
+        while True:
+            try:
+                await self.pubblica_sensori()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("Sensori non aggiornati: %s", e)
+            self._sensori_sporchi.clear()
+            try:
+                await asyncio.wait_for(self._sensori_sporchi.wait(), timeout=300)
+                await asyncio.sleep(3)
+            except asyncio.TimeoutError:
+                pass
+
+    # --- ricette anti-spreco (ai_task di Home Assistant) ---------------
+    def ingredienti(self):
+        preavviso = max(int(self.opt["giorni_preavviso_scadenza"]), 3)
+        scad = self.db.lotti_in_scadenza(date.today() + timedelta(days=preavviso), solo_deperibili=True)
+        nomi_scad = list(dict.fromkeys(l["nome"] for l in scad))
+        cibo = [p for p in self.db.prodotti() if p["giacenza"] > 0 and p["magazzino"] in ("Frigo", "Congelatore", "Dispensa")]
+        altri = [p["nome"] for p in cibo if p["nome"] not in nomi_scad][:60]
+        return scad, nomi_scad, altri
+
+    async def genera_ricette(self, forza=False):
+        scad, nomi_scad, altri = self.ingredienti()
+        firma = hashlib.sha1(json.dumps([date.today().isoformat(), nomi_scad, altri]).encode()).hexdigest()
+        cache = self.db.kv_get("ricette")
+        if cache and not forza:
+            dati = json.loads(cache["valore"])
+            if dati.get("firma") == firma:
+                return dati
+        if not nomi_scad and not altri:
+            raise ApiError(400, "Non ci sono prodotti in Frigo, Congelatore o Dispensa: carica qualcosa prima.")
+        async with self._lock_ricette:
+            dettagli = "; ".join(f"{l['nome']} ({giorni_testo(l['scadenza'])})" for l in scad) or "nessuno"
+            istruzioni = (
+                "Sei un cuoco di casa italiano attento agli sprechi. Proponi 3 ricette semplici e buone per "
+                f"{self.opt['persone']} persone.\n"
+                f"Ingredienti da usare PER PRIMI perché stanno per scadere: {dettagli}.\n"
+                f"Altri ingredienti disponibili in casa: {', '.join(altri) or 'pochi'}.\n"
+                "Puoi aggiungere ingredienti base da dispensa (olio, sale, pepe, aglio, cipolla, spezie, farina, uova).\n"
+                f"Attrezzatura disponibile: {self.opt['attrezzature']}. Usala quando ha senso, ma senza forzare.\n"
+                "Rispondi SOLO con JSON valido, senza testo prima o dopo, con questa forma:\n"
+                '{"ricette":[{"titolo":"...","descrizione":"una frase invitante","tempo_minuti":30,'
+                '"difficolta":"facile|media","usa":["ingredienti in scadenza usati"],'
+                '"ingredienti":["quantità e ingrediente"],"passi":["passo 1","passo 2"],"consiglio":"..."}]}\n'
+                "Scrivi in italiano. Massimo 7 passi per ricetta."
+            )
+            payload = {"task_name": "Ricette anti-spreco Magazzino Casa", "instructions": istruzioni}
+            if self.opt.get("ai_task_entity"):
+                payload["entity_id"] = self.opt["ai_task_entity"]
+            if not self.ha.enabled:
+                raise ApiError(503, "Le ricette funzionano solo dentro Home Assistant.")
+            try:
+                res = await self.ha.call_service("ai_task", "generate_data", payload, return_response=True)
+            except Exception as e:
+                msg = str(e)
+                if "ai_task" in msg and ("not found" in msg.lower() or "400" in msg):
+                    raise ApiError(503, "Configura Google Gemini in Home Assistant (Impostazioni → Dispositivi e servizi) per avere le ricette.")
+                raise ApiError(502, f"L'assistente non ha risposto: {msg[:200]}")
+            grezzo = ((res or {}).get("service_response") or {}).get("data")
+            try:
+                ricette = estrai_json(grezzo).get("ricette") or []
+            except Exception:
+                log.warning("Risposta ricette non leggibile: %s", str(grezzo)[:500])
+                raise ApiError(502, "L'assistente ha risposto in un formato inatteso: riprova.")
+            dati = {"firma": firma, "data": datetime.now().isoformat(timespec="minutes"),
+                    "in_scadenza": nomi_scad, "ricette": ricette[:4]}
+            self.db.kv_set("ricette", json.dumps(dati, ensure_ascii=False))
+            return dati
+
+    async def notifica_ricette(self):
+        _, nomi_scad, _ = self.ingredienti()
+        if not nomi_scad:
+            return
+        try:
+            dati = await self.genera_ricette()
+        except ApiError as e:
+            log.warning("Ricette del giorno non generate: %s", e.messaggio)
+            return
+        titoli = [r.get("titolo", "") for r in dati["ricette"] if r.get("titolo")]
+        if not titoli:
+            return
+        await self.notifica(
+            "🍳 Idee per cena anti-spreco",
+            f"Da usare: {', '.join(nomi_scad[:4])}.\n" + "\n".join(f"• {t}" for t in titoli[:3]),
+            tag="mag_ricette", gruppo="ricette")
 
     # --- Keepa (mail lette dall'integrazione IMAP) ---------------------
     async def on_imap(self, data):
@@ -372,7 +573,7 @@ class Magazzino:
         prezzo_txt = f"€ {fmt(prezzo)}" if prezzo else "prezzo in calo"
         if not asins:
             self.db.registra_offerta(None, None, oggetto, prezzo, None)
-            await self.notifica("💶 Offerta Keepa", f"{oggetto} – {prezzo_txt}")
+            await self.notifica("💶 Offerta Keepa", f"{oggetto} – {prezzo_txt}", gruppo="offerte")
             return
         abbinati = [a for a in asins if self.db.prodotto_da_asin(a)]
         for asin in abbinati or asins[:1]:
@@ -382,25 +583,33 @@ class Magazzino:
             azioni = [{"action": "URI", "title": "Compra su Amazon", "uri": link},
                       {"action": "URI", "title": "Vedi su Keepa", "uri": self.link_keepa(asin)}]
             if p:
+                minimo_prima = p["prezzo_minimo"]
                 if prezzo:
                     self.db.aggiungi_prezzo(p["id"], prezzo, "keepa", oggetto[:120])
-                messaggio = f"{p['nome']} a {prezzo_txt}. In magazzino: {fmt(p['giacenza'])} {p['unita']}"
-                if p["sotto_scorta"]:
-                    messaggio += " (scorta bassa: buon momento per comprare)"
-                await self.notifica(f"💶 In offerta: {p['nome']}", messaggio + ".", tag=f"mag_k_{asin}", azioni=azioni)
+                messaggio = f"{p['nome']} a {prezzo_txt}. In casa: {fmt(p['giacenza'])} {p['unita']}"
+                if p["giorni_rimasti"] is not None:
+                    messaggio += f" (~{p['giorni_rimasti']} giorni)"
+                if prezzo and minimo_prima and prezzo <= minimo_prima:
+                    messaggio += ". 🏆 Minimo storico"
+                elif p["sotto_scorta"]:
+                    messaggio += ". Scorta bassa: buon momento per comprare"
+                await self.notifica(f"💶 In offerta: {p['nome']}", messaggio + ".", tag=f"mag_k_{asin}",
+                                    azioni=azioni, gruppo="offerte")
+                self.cambiato()
             else:
                 await self.notifica("💶 Offerta Keepa", f"{oggetto} – {prezzo_txt} (non è nel magazzino).",
-                                    tag=f"mag_k_{asin}", azioni=azioni)
+                                    tag=f"mag_k_{asin}", azioni=azioni, gruppo="offerte")
 
-    # --- Open Food / Beauty / Products Facts ---------------------------
+    # --- Open Food / Beauty / Pet / Products Facts ---------------------
     async def cerca_barcode_online(self, code):
         fonti = [
-            ("https://world.openfoodfacts.org", "Alimentari"),
-            ("https://world.openbeautyfacts.org", "Persona"),
+            ("https://world.openfoodfacts.org", "Dispensa"),
+            ("https://world.openpetfoodfacts.org", "Gatti"),
+            ("https://world.openbeautyfacts.org", "Bagno"),
             ("https://world.openproductsfacts.org", "Casa"),
         ]
-        campi = "product_name,product_name_it,generic_name_it,brands,image_front_small_url,image_front_url,quantity"
-        for base, categoria in fonti:
+        campi = "product_name,product_name_it,generic_name_it,brands,image_front_small_url,image_front_url,quantity,categories_tags"
+        for base, magazzino in fonti:
             try:
                 async with self.http.get(f"{base}/api/v2/product/{code}.json", params={"fields": campi}) as r:
                     if r.status != 200:
@@ -417,17 +626,24 @@ class Magazzino:
                 continue
             if prod.get("quantity"):
                 nome = f"{nome} {prod['quantity']}".strip()
+            cat = " ".join(prod.get("categories_tags") or [])
+            if magazzino == "Dispensa":
+                if re.search(r"frozen|surgel", cat):
+                    magazzino = "Congelatore"
+                elif re.search(r"dairies|milks|yogurts|cheeses|fresh|meats|fishes|eggs", cat):
+                    magazzino = "Frigo"
+            mag = next((m for m in self.db.magazzini() if m["nome"] == magazzino), None)
             return {
                 "nome": nome.strip(),
                 "marca": (prod.get("brands") or "").split(",")[0].strip() or None,
-                "categoria": categoria,
+                "magazzino_id": mag["id"] if mag else None,
                 "foto": prod.get("image_front_small_url") or prod.get("image_front_url"),
                 "fonte": base.split("//")[1],
             }
         return None
 
 
-# --- validazione prodotto -------------------------------------------------
+# --- validazione ----------------------------------------------------------
 def pulisci_prodotto(dati, db: Store, parziale=False):
     out = {}
     if "nome" in dati or not parziale:
@@ -438,21 +654,16 @@ def pulisci_prodotto(dati, db: Store, parziale=False):
     for campo in ("marca", "nome_lista", "note", "foto"):
         if campo in dati:
             out[campo] = (dati.get(campo) or "").strip() or None
-    if "categoria" in dati or not parziale:
-        cat = dati.get("categoria") or "Alimentari"
-        if cat not in CATEGORIE:
-            raise ApiError(400, "Categoria non valida")
-        out["categoria"] = cat
     if "unita" in dati or not parziale:
         out["unita"] = (dati.get("unita") or "pz").strip()[:20]
-    if "posizione_id" in dati:
-        pid = dati.get("posizione_id")
-        if pid in (None, ""):
-            out["posizione_id"] = None
+    if "magazzino_id" in dati:
+        mid = dati.get("magazzino_id")
+        if mid in (None, ""):
+            out["magazzino_id"] = None
         else:
-            if not db.one("SELECT id FROM posizioni WHERE id = ?", (int(pid),)):
-                raise ApiError(400, "Posizione non valida")
-            out["posizione_id"] = int(pid)
+            if not db.magazzino(int(mid)):
+                raise ApiError(400, "Magazzino non valido")
+            out["magazzino_id"] = int(mid)
     if "scorta_min" in dati or not parziale:
         out["scorta_min"] = numero(dati.get("scorta_min"), "scorta minima", 0, 0)
     if "prezzo_target" in dati:
@@ -472,6 +683,24 @@ def pulisci_prodotto(dati, db: Store, parziale=False):
     return out
 
 
+def pulisci_promemoria(dati, db: Store):
+    nome = (dati.get("nome") or "").strip()
+    if not nome:
+        raise ApiError(400, "Scrivi il nome del promemoria")
+    ogni = int(numero(dati.get("ogni_giorni"), "ogni quanti giorni", None, 1) or 0)
+    if not ogni:
+        raise ApiError(400, "Indica ogni quanti giorni")
+    out = {"nome": nome[:80], "icona": (dati.get("icona") or "🔔").strip()[:8], "ogni_giorni": ogni,
+           "note": (dati.get("note") or "").strip() or None,
+           "quantita_prodotto": numero(dati.get("quantita_prodotto"), "quantità", 1, 0)}
+    out["prossimo"] = data_iso(dati.get("prossimo"), "prossima volta") or (date.today() + timedelta(days=ogni)).isoformat()
+    pid = dati.get("prodotto_id")
+    out["prodotto_id"] = int(pid) if pid not in (None, "") and db.prodotto(int(pid)) else None
+    mid = dati.get("magazzino_id")
+    out["magazzino_id"] = int(mid) if mid not in (None, "") and db.magazzino(int(mid)) else None
+    return out
+
+
 # --- applicazione web -----------------------------------------------------
 def crea_app():
     mag = Magazzino()
@@ -482,7 +711,10 @@ def crea_app():
         if mag.ha.enabled and request.remote not in (INGRESS_IP, "127.0.0.1"):
             return web.Response(status=403, text="Accesso consentito solo da Home Assistant")
         try:
-            return await handler(request)
+            risposta = await handler(request)
+            if request.method != "GET":
+                mag.cambiato()
+            return risposta
         except ApiError as e:
             return web.json_response({"errore": e.messaggio}, status=e.status)
         except web.HTTPException:
@@ -503,7 +735,6 @@ def crea_app():
         except Exception:
             return {}
 
-    # pagine statiche
     async def index(request):
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace("__VERSIONE__", VERSION)
         return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
@@ -515,24 +746,80 @@ def crea_app():
             raise web.HTTPNotFound()
         return web.FileResponse(f, headers={"Cache-Control": "max-age=31536000"})
 
-    # stato
+    # --- stato e home ---
     async def stato(request):
         return web.json_response({
-            "versione": VERSION,
-            "ha": mag.ha.enabled,
-            "connesso": mag.ha.connesso,
-            "lista_spesa": mag.opt["shopping_list_entity"],
-            "notifiche": mag.opt["notify_service"],
-            "giorni_preavviso": mag.opt["giorni_preavviso_scadenza"],
+            "versione": VERSION, "ha": mag.ha.enabled, "connesso": mag.ha.connesso,
+            "lista_spesa": mag.opt["shopping_list_entity"], "notifiche": mag.opt["notify_service"],
+            "giorni_preavviso": int(mag.opt["giorni_preavviso_scadenza"]),
+            "giorni_anticipo": int(mag.opt["giorni_anticipo_esaurimento"]),
+            "ora_avvisi": mag.opt["ora_avvisi"], "ora_ricette": mag.opt["ora_ricette"],
             "dominio_amazon": mag.opt["dominio_amazon"],
             "keepa_dominio": KEEPA_DOMINI.get(mag.opt["dominio_amazon"], 8),
-            "categorie": CATEGORIE,
-            "posizioni": db.posizioni(),
+            "magazzini": db.magazzini(),
         })
 
-    # prodotti
+    async def home(request):
+        r = mag.riepilogo()
+        preavviso = int(mag.opt["giorni_preavviso_scadenza"])
+        tessere = []
+        for m in db.magazzini():
+            ps = [p for p in r["prodotti"] if p["magazzino_id"] == m["id"]]
+            tessere.append({**m, "prodotti": len(ps), "pezzi": arrotonda(sum(p["giacenza"] for p in ps)),
+                            "sotto": sum(1 for p in ps if p["sotto_scorta"]),
+                            "scadenze": sum(1 for p in ps if p["prossima_scadenza"] and
+                                            (date.fromisoformat(p["prossima_scadenza"]) - date.today()).days <= preavviso)})
+        cache = db.kv_get("ricette")
+        ricette = json.loads(cache["valore"]) if cache else None
+        if ricette and not ricette.get("data", "").startswith(date.today().isoformat()):
+            ricette = None
+        offerte = [o for o in db.offerte_recenti(7) if o["prodotto_id"]][:5]
+        return web.json_response({
+            "magazzini": tessere,
+            "sotto": r["sotto"], "esaur": r["esaur"],
+            "scad": [{**l, "quantita": arrotonda(l["quantita"]), "testo": giorni_testo(l["scadenza"])} for l in r["scad"]],
+            "promemoria": r["prom"], "prossimi_promemoria": [x for x in db.promemoria() if 0 < x["giorni"] <= 7],
+            "offerte": offerte, "spesa_mese": r["spesa_mese"],
+            "buoni_prezzi": [p for p in r["prodotti"] if p["buon_prezzo"]][:5],
+            "ricette": ricette, "totale_prodotti": len(r["prodotti"]),
+        })
+
+    # --- magazzini ---
+    async def salva_magazzino(request):
+        mid = int(request.match_info.get("id", 0)) or None
+        dati = await corpo(request)
+        out = {}
+        if "nome" in dati or not mid:
+            nome = (dati.get("nome") or "").strip()
+            if not nome:
+                raise ApiError(400, "Scrivi il nome del magazzino")
+            altro = db.one("SELECT id FROM magazzini WHERE nome = ? COLLATE NOCASE", (nome,))
+            if altro and altro["id"] != mid:
+                raise ApiError(409, "Esiste già un magazzino con questo nome")
+            out["nome"] = nome[:40]
+        if "icona" in dati:
+            out["icona"] = (dati.get("icona") or "📦").strip()[:8]
+        if "colore" in dati:
+            if not COLORE_RE.match(dati.get("colore") or ""):
+                raise ApiError(400, "Colore non valido")
+            out["colore"] = dati["colore"]
+        if "deperibile" in dati:
+            out["deperibile"] = 1 if dati.get("deperibile") else 0
+        db.salva_magazzino(mid, out)
+        return web.json_response(db.magazzini())
+
+    async def elimina_magazzino(request):
+        db.elimina_magazzino(int(request.match_info["id"]))
+        return web.json_response(db.magazzini())
+
+    async def riordina_magazzini(request):
+        db.riordina_magazzini([int(i) for i in (await corpo(request)).get("ids", [])])
+        return web.json_response(db.magazzini())
+
+    # --- prodotti ---
     async def lista_prodotti(request):
-        return web.json_response(db.prodotti())
+        mid = request.query.get("magazzino")
+        return web.json_response(db.prodotti(magazzino_id=int(mid) if mid else None))
 
     async def crea_prodotto(request):
         dati = await corpo(request)
@@ -544,13 +831,12 @@ def crea_app():
         pid = db.crea_prodotto(pulito)
         q = numero(dati.get("quantita_iniziale"), "quantità", 0, 0)
         if q:
-            db.carica(pid, q, data_iso(dati.get("scadenza")), "inventario")
+            db.carica(pid, q, data_iso(dati.get("scadenza")), "inventario", numero(dati.get("prezzo"), "prezzo", None, 0))
         await mag.controlla_scorte([pid])
         return web.json_response(db.dettaglio(pid), status=201)
 
     async def leggi_prodotto(request):
-        p = prodotto_o_404(request)
-        return web.json_response(db.dettaglio(p["id"]))
+        return web.json_response(db.dettaglio(prodotto_o_404(request)["id"]))
 
     async def modifica_prodotto(request):
         p = prodotto_o_404(request)
@@ -564,8 +850,7 @@ def crea_app():
         return web.json_response(db.dettaglio(p["id"]))
 
     async def elimina_prodotto(request):
-        p = prodotto_o_404(request)
-        db.archivia_prodotto(p["id"])
+        db.archivia_prodotto(prodotto_o_404(request)["id"])
         return web.json_response({"ok": True})
 
     async def movimento(request):
@@ -578,9 +863,10 @@ def crea_app():
             q = numero(dati.get("quantita"), "quantità", None, 0)
             if not q:
                 raise ApiError(400, "Indica una quantità maggiore di zero")
-            origine = dati.get("origine") or "manuale"
+            origine = dati.get("origine") if dati.get("origine") in ("manuale", "scanner", "spesa") else "manuale"
             if tipo == "carico":
-                db.carica(p["id"], q, data_iso(dati.get("scadenza")), origine)
+                db.carica(p["id"], q, data_iso(dati.get("scadenza")), origine,
+                          numero(dati.get("prezzo"), "prezzo", None, 0))
             elif tipo == "scarico":
                 if db.scarica(p["id"], q, origine) <= 0:
                     raise ApiError(400, "Non c'è niente da scaricare")
@@ -600,13 +886,11 @@ def crea_app():
 
     async def prodotto_in_spesa(request):
         p = prodotto_o_404(request)
-        aggiunto = await mag.aggiungi_spesa(p.get("nome_lista") or p["nome"])
-        return web.json_response({"aggiunto": aggiunto})
+        return web.json_response({"aggiunto": await mag.aggiungi_spesa(p.get("nome_lista") or p["nome"])})
 
     async def carica_foto(request):
         p = prodotto_o_404(request)
-        dati = await corpo(request)
-        m = re.match(r"data:image/jpeg;base64,(.+)", dati.get("dati") or "", re.S)
+        m = re.match(r"data:image/jpeg;base64,(.+)", (await corpo(request)).get("dati") or "", re.S)
         if not m:
             raise ApiError(400, "Foto non valida")
         contenuto = base64.b64decode(m.group(1))
@@ -623,7 +907,7 @@ def crea_app():
     async def elimina_lotto(request):
         pid = db.elimina_lotto(int(request.match_info["id"]))
         if not pid:
-            raise ApiError(404, "Lotto non trovato")
+            raise ApiError(404, "Confezione non trovata")
         await mag.controlla_scorte([pid])
         return web.json_response(db.dettaglio(pid))
 
@@ -632,57 +916,69 @@ def crea_app():
         p = db.prodotto_da_barcode(code)
         if p:
             return web.json_response({"prodotto": db.dettaglio(p["id"])})
-        suggerimento = await mag.cerca_barcode_online(code) if re.fullmatch(r"\d{8,14}", code) else None
-        return web.json_response({"prodotto": None, "suggerimento": suggerimento})
+        sugg = await mag.cerca_barcode_online(code) if re.fullmatch(r"\d{8,14}", code) else None
+        return web.json_response({"prodotto": None, "suggerimento": sugg})
 
-    # posizioni
-    async def crea_posizione(request):
-        nome = ((await corpo(request)).get("nome") or "").strip()
-        if not nome:
-            raise ApiError(400, "Scrivi il nome della posizione")
-        if db.one("SELECT id FROM posizioni WHERE nome = ? COLLATE NOCASE", (nome,)):
-            raise ApiError(409, "Posizione già presente")
-        db.aggiungi_posizione(nome[:40])
-        return web.json_response(db.posizioni(), status=201)
+    # --- promemoria ---
+    async def lista_promemoria(request):
+        return web.json_response(db.promemoria())
 
-    async def elimina_posizione(request):
-        db.elimina_posizione(int(request.match_info["id"]))
-        return web.json_response(db.posizioni())
+    async def salva_promemoria(request):
+        rid = int(request.match_info.get("id", 0)) or None
+        db.salva_promemoria(rid, pulisci_promemoria(await corpo(request), db))
+        return web.json_response(db.promemoria())
 
-    # avvisi
-    async def avvisi(request):
-        entro = date.today() + timedelta(days=max(int(mag.opt["giorni_preavviso_scadenza"]), 7))
-        return web.json_response({
-            "sotto_scorta": [p for p in db.prodotti() if p["sotto_scorta"]],
-            "scadenze": [{**l, "quantita": arrotonda(l["quantita"]), "testo": giorni_testo(l["scadenza"])}
-                         for l in db.lotti_in_scadenza(entro)],
-            "offerte": db.offerte_recenti(),
-        })
+    async def elimina_promemoria(request):
+        db.elimina_promemoria(int(request.match_info["id"]))
+        return web.json_response(db.promemoria())
 
-    # lista spesa
+    async def promemoria_azione(request):
+        rid = int(request.match_info["id"])
+        if not db.promemoria_uno(rid):
+            raise ApiError(404, "Promemoria non trovato")
+        esito = None
+        if request.match_info["azione"] == "fatto":
+            esito = db.promemoria_fatto(rid)
+            if esito and esito["prodotto_id"]:
+                await mag.controlla_scorte([esito["prodotto_id"]])
+        else:
+            db.rimanda_promemoria(rid, 1)
+        await mag.ha.notify(mag.opt["notify_service"], "", "clear_notification", {"tag": f"mag_p_{rid}"})
+        return web.json_response({"esito": esito, "promemoria": db.promemoria()})
+
+    # --- statistiche ---
+    async def statistiche(request):
+        righe = db.spesa_mensile(12)
+        mesi = sorted({r["mese"] for r in righe})
+        return web.json_response({"righe": righe, "mesi": mesi, "magazzini": db.magazzini()})
+
+    # --- ricette ---
+    async def ricette(request):
+        forza = request.query.get("nuove") == "1"
+        return web.json_response(await mag.genera_ricette(forza))
+
+    # --- lista spesa ---
     async def spesa(request):
-        voci = await mag.voci_spesa()
         out = []
-        for v in voci:
+        for v in await mag.voci_spesa():
             p = mag.trova_prodotto(v.get("summary"))
             out.append({"uid": v.get("uid"), "testo": v.get("summary"), "stato": v.get("status"),
-                        "prodotto_id": p["id"] if p else None})
+                        "prodotto_id": p["id"] if p else None,
+                        "magazzino_icona": p["magazzino_icona"] if p else None})
         return web.json_response({"voci": out, "connesso": mag.ha.connesso, "lista": mag.opt["shopping_list_entity"]})
 
     async def spesa_aggiungi(request):
-        aggiunto = await mag.aggiungi_spesa((await corpo(request)).get("testo"))
-        return web.json_response({"aggiunto": aggiunto})
+        return web.json_response({"aggiunto": await mag.aggiungi_spesa((await corpo(request)).get("testo"))})
 
     async def spesa_stato(request):
         uid = request.match_info["uid"]
         completa = request.match_info["azione"] == "completa"
         voce = next((v for v in await mag.voci_spesa() if v.get("uid") == uid), None)
         if completa:
-            mag._sopprimi.add(uid)  # la quantità la chiede l'app, non serve la notifica
+            mag._sopprimi.add(uid)
         await mag.ha.call_service("todo", "update_item", {
             "entity_id": mag.opt["shopping_list_entity"], "item": uid,
-            "status": "completed" if completa else "needs_action",
-        })
+            "status": "completed" if completa else "needs_action"})
         p = mag.trova_prodotto(voce.get("summary")) if (voce and completa) else None
         return web.json_response({"prodotto": db.dettaglio(p["id"]) if p else None})
 
@@ -696,10 +992,11 @@ def crea_app():
         return web.json_response({"ok": True})
 
     async def test_notifica(request):
-        await mag.notifica("🧪 Magazzino Casa", "Le notifiche funzionano.", tag="mag_test")
+        await mag.notifica("🌿 Magazzino Casa", "Le notifiche funzionano.", tag="mag_test")
         return web.json_response({"ok": True})
 
     app = web.Application(middlewares=[sicurezza], client_max_size=4 * 1024 * 1024)
+    app["mag"] = mag
     app.on_startup.append(mag.avvia)
     app.on_cleanup.append(mag.ferma)
     r = app.router
@@ -707,6 +1004,11 @@ def crea_app():
     r.add_static("/static", STATIC_DIR, append_version=False)
     r.add_get("/foto/{nome}", foto)
     r.add_get("/api/stato", stato)
+    r.add_get("/api/home", home)
+    r.add_post("/api/magazzini", salva_magazzino)
+    r.add_post("/api/magazzini/ordine", riordina_magazzini)
+    r.add_put("/api/magazzini/{id:\\d+}", salva_magazzino)
+    r.add_delete("/api/magazzini/{id:\\d+}", elimina_magazzino)
     r.add_get("/api/prodotti", lista_prodotti)
     r.add_post("/api/prodotti", crea_prodotto)
     r.add_get("/api/prodotti/{id:\\d+}", leggi_prodotto)
@@ -718,9 +1020,13 @@ def crea_app():
     r.add_post("/api/prodotti/{id:\\d+}/foto", carica_foto)
     r.add_post("/api/lotti/{id:\\d+}/elimina", elimina_lotto)
     r.add_get("/api/barcode/{code}", barcode)
-    r.add_post("/api/posizioni", crea_posizione)
-    r.add_delete("/api/posizioni/{id:\\d+}", elimina_posizione)
-    r.add_get("/api/avvisi", avvisi)
+    r.add_get("/api/promemoria", lista_promemoria)
+    r.add_post("/api/promemoria", salva_promemoria)
+    r.add_put("/api/promemoria/{id:\\d+}", salva_promemoria)
+    r.add_delete("/api/promemoria/{id:\\d+}", elimina_promemoria)
+    r.add_post("/api/promemoria/{id:\\d+}/{azione:fatto|rimanda}", promemoria_azione)
+    r.add_get("/api/statistiche", statistiche)
+    r.add_get("/api/ricette", ricette)
     r.add_get("/api/spesa", spesa)
     r.add_post("/api/spesa", spesa_aggiungi)
     r.add_post("/api/spesa/pulisci", spesa_pulisci)

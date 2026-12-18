@@ -55,11 +55,28 @@ class HAClient:
         url = f"{REST_URL}/services/{domain}/{service}"
         if return_response:
             url += "?return_response"
-        async with self.session.post(url, json=data, timeout=aiohttp.ClientTimeout(total=20)) as r:
+        async with self.session.post(url, json=data, timeout=aiohttp.ClientTimeout(total=90 if return_response else 20)) as r:
             testo = await r.text()
             if r.status >= 400:
                 raise HAError(f"{domain}.{service}: HTTP {r.status} {testo[:300]}")
             return json.loads(testo) if testo else None
+
+    async def set_state(self, entity_id, state, attributes):
+        if not self.enabled:
+            return
+        async with self.session.post(f"{REST_URL}/states/{entity_id}", json={"state": state, "attributes": attributes},
+                                     timeout=aiohttp.ClientTimeout(total=10)) as r:
+            if r.status >= 400:
+                raise HAError(f"Stato {entity_id}: HTTP {r.status}")
+
+    async def get_states(self, prefix=None):
+        if not self.enabled:
+            return []
+        async with self.session.get(f"{REST_URL}/states", timeout=aiohttp.ClientTimeout(total=15)) as r:
+            if r.status >= 400:
+                return []
+            stati = await r.json()
+        return [s for s in stati if not prefix or s["entity_id"].startswith(prefix)]
 
     async def notify(self, service, title, message, data=None):
         domain, _, name = service.partition(".")
