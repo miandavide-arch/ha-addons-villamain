@@ -44,7 +44,7 @@ function vai(v) {
   S.vista = v;
   $$('.tabbar button').forEach((b) => b.classList.toggle('attivo', b.dataset.vista === v));
   window.scrollTo(0, 0);
-  ({ oggi: vistaOggi, asilo: vistaAsilo, babysitter: vistaBabysitter, scadenze: vistaScadenze })[v]();
+  ({ oggi: vistaOggi, asilo: vistaAsilo, babysitter: vistaBabysitter, pediatra: vistaPediatra, scadenze: vistaScadenze })[v]();
 }
 $$('.tabbar button').forEach((b) => b.addEventListener('click', () => vai(b.dataset.vista)));
 function badge(id, n) { const b = $(id); b.textContent = n; b.hidden = !n; }
@@ -433,6 +433,72 @@ function formScadenza(s, preset = {}) {
       try { await api(`scadenze/${s.id}/rinnova`, { metodo: 'POST', dati: { data: nuovaData || null } }); toast('Fatto 👍'); foglio.chiudi(); vai(S.vista); } catch (e) { errore(e); }
     });
   }
+}
+
+/* ================= pediatra e vaccini ================= */
+const TIPI = { bilancio: '🩺 Bilancio di salute', vaccino: '💉 Vaccino', visita: '👩‍⚕️ Visita', altro: '📋 Altro' };
+async function riduciFoto(f, lato = 1800) {
+  const url = URL.createObjectURL(f);
+  const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
+  const k = Math.min(1, lato / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+async function vistaPediatra() {
+  intestazione({ titolo: 'Pediatra', sopra: 'Bilanci di salute, vaccini e visite' });
+  let r;
+  try { r = await api('pediatra'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
+  S.pediatra = r;
+  const bimbiNomi = S.stato.bambini.length ? S.stato.bambini : [...new Set(r.appuntamenti.map((a) => a.bambino))];
+  const riga = (a) => `<div class="card scad app ${a.fatto ? 'fatto' : a.giorni <= 7 && a.giorni >= 0 ? 'urgente' : ''}" data-app="${a.id}">
+      <div class="ico">${a.icona}</div>
+      <div class="info"><div style="font-weight:700">${esc(a.titolo)}</div>
+        <div class="nota" style="margin:0">${dataIt(a.data, { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}${a.ora ? ` · ${a.ora}` : ''}${a.luogo ? ` · ${esc(a.luogo)}` : ''}</div></div>
+      <div class="giorni">${a.fatto ? '✓' : a.giorni < 0 ? '!' : a.giorni === 0 ? '•' : a.giorni}<small>${a.fatto ? 'fatto' : a.giorni < 0 ? 'da segnare' : a.giorni === 0 ? 'oggi' : a.giorni === 1 ? 'giorno' : 'giorni'}</small></div></div>`;
+  $('#main').innerHTML = `<div class="dentro">${bimbiNomi.map((b) => {
+    const xs = r.appuntamenti.filter((a) => a.bambino === b);
+    const prossimi = xs.filter((a) => !a.fatto), fatti = xs.filter((a) => a.fatto);
+    const foto = r.libretto.filter((l) => l.bambino === b);
+    return `<div class="sezione"><h2>${esc(b)}</h2><button class="link" data-nuovo="${esc(b)}">＋ Aggiungi</button></div>
+      <div class="lista">${prossimi.length ? prossimi.map(riga).join('') : '<p class="nota">Nessun appuntamento in programma.</p>'}</div>
+      ${fatti.length ? `<details class="storico"><summary>Storico (${fatti.length})</summary><div class="lista">${fatti.slice(-12).reverse().map(riga).join('')}</div></details>` : ''}
+      <div class="libretto">${foto.map((l) => `<button class="foto-lib" data-foto="${l.id}" style="background-image:url('libretto/${l.file}')" aria-label="Foto del libretto"></button>`).join('')}
+        <button class="foto-lib aggiungi" data-carica="${esc(b)}">📷<span>Libretto</span></button></div>`;
+  }).join('') || '<div class="vuoto">Indica i bambini nelle opzioni dell\'app.</div>'}
+  <p class="nota" style="text-align:center;margin-top:16px">Le date le prendi dal libretto o dal pediatra. Ti avviso una settimana prima, la sera prima e la mattina.</p></div>`;
+  $$('[data-nuovo]').forEach((b) => b.addEventListener('click', () => formAppuntamento(null, b.dataset.nuovo)));
+  $$('[data-app]').forEach((c) => c.addEventListener('click', () => formAppuntamento(r.appuntamenti.find((a) => a.id === Number(c.dataset.app)))));
+  $$('[data-carica]').forEach((b) => b.addEventListener('click', () => {
+    const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*';
+    i.onchange = async () => { const f = i.files[0]; if (!f) return; try { toast('Carico…'); await api('libretto', { metodo: 'POST', dati: { bambino: b.dataset.carica, dati: await riduciFoto(f) } }); vistaPediatra(); } catch (e) { errore(e); } };
+    i.click();
+  }));
+  $$('[data-foto]').forEach((b) => b.addEventListener('click', () => {
+    const l = r.libretto.find((x) => x.id === Number(b.dataset.foto));
+    foglio.apri(`<h2>Libretto di ${esc(l.bambino)}</h2><img src="libretto/${l.file}" alt="" style="width:100%;border-radius:12px">
+      <div class="azioni"><button class="btn rosso" id="lb-del">Elimina</button><a class="btn primario" href="libretto/${l.file}" target="_blank" rel="noopener" style="text-align:center;text-decoration:none;color:#fff">Apri</a></div>`);
+    $('#lb-del').addEventListener('click', async () => { if (!confirm('Eliminare la foto?')) return; try { await api(`libretto/${l.id}`, { metodo: 'DELETE' }); foglio.chiudi(); vistaPediatra(); } catch (e) { errore(e); } });
+  }));
+}
+function formAppuntamento(a, bambino) {
+  const nuovo = !a;
+  const v = a || { bambino, tipo: 'bilancio', titolo: '', data: '', ora: '', luogo: '', nota: '', fatto: 0 };
+  foglio.apri(`<h2>${nuovo ? `Nuovo per ${esc(v.bambino)}` : esc(v.titolo)}</h2>
+    <div class="preset" id="ap-tipo">${Object.entries(TIPI).map(([k, t]) => `<button type="button" data-t="${k}" class="${k === v.tipo ? 'scelta' : ''}">${t}</button>`).join('')}</div>
+    <label>Cosa</label><input id="ap-t" value="${esc(v.titolo)}" placeholder="es. Bilancio dei 3 anni, Esavalente 3ª dose">
+    <div class="riga"><div><label>Data</label><input id="ap-d" type="date" value="${esc(v.data)}"></div><div><label>Ora</label><input id="ap-o" type="time" value="${esc(v.ora || '')}"></div></div>
+    <label>Dove</label><input id="ap-l" value="${esc(v.luogo || '')}" placeholder="es. studio pediatra, distretto">
+    <label>Nota</label><input id="ap-n" value="${esc(v.nota || '')}" placeholder="es. portare il libretto, digiuno">
+    ${!nuovo ? `<label class="interruttore"><span>Fatto</span><input type="checkbox" id="ap-f" ${v.fatto ? 'checked' : ''}></label>` : ''}
+    <div class="azioni">${nuovo ? '<button class="btn" data-chiudi>Annulla</button>' : '<button class="btn rosso" id="ap-del">Elimina</button>'}<button class="btn primario" id="ap-ok">Salva</button></div>`);
+  let tipo = v.tipo;
+  $('#ap-tipo').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; tipo = b.dataset.t; $$('#ap-tipo button').forEach((x) => x.classList.toggle('scelta', x === b)); });
+  $('#ap-ok').addEventListener('click', async () => {
+    const dati = { bambino: v.bambino, tipo, titolo: $('#ap-t').value, data: $('#ap-d').value, ora: $('#ap-o').value, luogo: $('#ap-l').value, nota: $('#ap-n').value, fatto: $('#ap-f')?.checked || false };
+    try { await api(nuovo ? 'pediatra' : `pediatra/${a.id}`, { metodo: nuovo ? 'POST' : 'PUT', dati }); toast('Salvato'); foglio.chiudi(); vistaPediatra(); } catch (e) { errore(e); }
+  });
+  if (!nuovo) $('#ap-del').addEventListener('click', async () => { if (!confirm('Eliminare?')) return; try { await api(`pediatra/${a.id}`, { metodo: 'DELETE' }); foglio.chiudi(); vistaPediatra(); } catch (e) { errore(e); } });
 }
 
 /* ================= avvio ================= */

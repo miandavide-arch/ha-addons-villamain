@@ -64,3 +64,12 @@ main { padding-bottom: 100px; }
 .scad.vicina .giorni { color: #a5731a; }
 @media (prefers-color-scheme: dark) { .scad.vicina .giorni { color: var(--miele); } }
 .alexa-nota { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--tenue); padding: 12px 14px; background: var(--card); border-radius: 16px; margin-top: 12px; }
+.preset button.scelta { border-color: var(--salvia-scura); background: var(--salvia-chiara); }
+.card.app.fatto { opacity: .65; }
+.storico { margin: 8px 0; }
+.storico summary { cursor: pointer; font-weight: 700; color: var(--salvia-scura); font-size: 14px; padding: 4px 0; }
+.libretto { display: flex; gap: 8px; overflow-x: auto; padding: 10px 0 4px; }
+.foto-lib { flex: none; width: 72px; height: 72px; border-radius: 12px; border: 0; background: var(--bg2) center/cover; cursor: pointer; box-shadow: var(--ombra); }
+.foto-lib.aggiungi { display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 22px; color: var(--ink); }
+.foto-lib.aggiungi span { font-size: 11px; font-weight: 700; }
+.interruttore { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; }
