@@ -1,0 +1,22 @@
+configuration:
+  notify_service:
+    name: Servizio di notifica
+    description: Dove arrivano gli avvisi (es. notify.mobile_app_nome_telefono)
+  bambini:
+    name: Bambini
+    description: Nomi separati da virgola
+  chi_paga:
+    name: Chi paga
+    description: Nomi di chi paga le babysitter, come nei Conti di casa
+  ora_avvisi:
+    name: Ora avvisi del mattino
+    description: Scadenze di famiglia
+  ora_sera:
+    name: Ora avvisi della sera
+    description: Cosa preparare per l'asilo il giorno dopo
+  calendario:
+    name: Calendario
+    description: Entità calendar.* (es. Google Calendar) dove aggiungere turni, chiusure e avvisi. Vuoto = nessun calendario
+  ai_task_entity:
+    name: Assistente AI
+    description: Per leggere il menu dal PDF. Vuoto = quello predefinito di Home Assistant
