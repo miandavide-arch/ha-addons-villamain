@@ -1,0 +1,36 @@
+name: Famiglia
+version: "1.0.0"
+slug: famiglia
+description: Menu dell'asilo (anche con Alexa), ore e pagamenti delle babysitter, scadenze di famiglia
+url: https://github.com/miandavide-arch/ha-addons-villamain
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:human-male-female-child
+panel_title: Famiglia
+homeassistant_api: true
+hassio_api: true
+map:
+  - type: media
+    read_only: false
+options:
+  notify_service: notify.notify
+  bambini: ""
+  chi_paga: Io
+  ora_avvisi: "08:30"
+  ora_sera: "19:30"
+  calendario: ""
+  ai_task_entity: ""
+schema:
+  notify_service: str
+  bambini: str?
+  chi_paga: str
+  ora_avvisi: match(^([01]\d|2[0-3]):[0-5]\d$)
+  ora_sera: match(^([01]\d|2[0-3]):[0-5]\d$)
+  calendario: str?
+  ai_task_entity: str?
