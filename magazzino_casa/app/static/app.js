@@ -92,7 +92,7 @@ function vai(vista, opz = {}) {
   $$('.tabbar button').forEach((b) => b.classList.toggle('attivo', b.dataset.vista === vista || (vista === 'magazzino' && b.dataset.vista === 'home')));
   window.scrollTo(0, 0);
   ({ home: vistaHome, magazzino: vistaMagazzino, scansiona: vistaScansiona, spesa: vistaSpesa,
-    promemoria: vistaPromemoria, conti: vistaConti, impostazioni: vistaImpostazioni, salute: vistaSalute })[vista]();
+    promemoria: vistaPromemoria, conti: vistaConti, impostazioni: vistaImpostazioni, salute: vistaSalute, garanzie: vistaGaranzie })[vista]();
 }
 $$('.tabbar button').forEach((b) => b.addEventListener('click', () => vai(b.dataset.vista)));
 
@@ -145,6 +145,7 @@ async function vistaHome() {
       </div>
       <button class="cucina" id="btn-ricette"><span class="emoji">🍳</span><div>${ricHtml}</div><span class="freccia">›</span></button>
       <button class="cucina menu" id="btn-menu"><span class="emoji">🍽️</span><div><h3>Cene della settimana</h3><p>${h.menu_oggi ? `Stasera: <b>${esc(h.menu_oggi.piatto)}</b>` : 'Sette cene pensate su cosa c\'è in casa e sul pranzo dell\'asilo'}</p></div><span class="freccia">›</span></button>
+      <button class="cucina garanzie" id="btn-garanzie"><span class="emoji">🧾</span><div><h3>Garanzie e manuali</h3><p>${h.garanzie_in_scadenza ? `<b>${h.garanzie_in_scadenza} in scadenza</b> · ` : ''}Scontrini, garanzie e libretti d'istruzioni degli oggetti di casa</p></div><span class="freccia">›</span></button>
       <button class="cucina salute" id="btn-salute"><span class="emoji">🩺</span><div><h3>Salute</h3><p>${h.dosi_oggi?.length ? `<b>💊 ${h.dosi_oggi.map((d) => `${esc(d.farmaco.split(' ')[0])} alle ${d.previsto.slice(11, 16)}`).join(', ')}</b><br>` : ''}${h.farmaci_scaduti ? `<b>${h.farmaci_scaduti} farmaci scaduti</b> · ` : ''}Sintomi, terapie, bambini e farmacia di turno</p></div><span class="freccia">›</span></button>
       <div class="sezione"><h2>I tuoi magazzini</h2><span class="nota">${h.totale_prodotti} prodotti</span></div>
       <div class="tessere">${h.magazzini.map((m) => `
@@ -170,6 +171,7 @@ async function vistaHome() {
   $('#btn-ricette').addEventListener('click', apriRicette);
   $('#btn-salute').addEventListener('click', () => { if (h.dosi_oggi?.length) S.saluteTab = 'terapie'; vai('salute'); });
   $('#btn-menu').addEventListener('click', () => apriMenuSettimana());
+  $('#btn-garanzie').addEventListener('click', () => vai('garanzie'));
   $$('[data-vai]', corpo).forEach((b) => b.addEventListener('click', () => vai(b.dataset.vai)));
   $$('[data-carta]', corpo).forEach((el) => {
     const c = carte[Number(el.dataset.carta)];
@@ -849,7 +851,7 @@ async function vistaConti() {
   intestazione({ titolo: 'Conti di casa', sopra: 'Spese, bollette ed energia' });
   $('#main').innerHTML = `<div class="dentro">
     <div class="filtri" id="conti-tab" style="margin-top:0">
-      ${[['mese', 'Mese'], ['movimenti', 'Movimenti'], ['ricorrenti', 'Ricorrenti'], ['energia', 'Energia'], ['altro', '730 e budget']].map(([k, t]) =>
+      ${[['mese', 'Mese'], ['movimenti', 'Movimenti'], ['ricorrenti', 'Ricorrenti'], ['patrimonio', 'Patrimonio'], ['energia', 'Energia'], ['altro', '730 e budget']].map(([k, t]) =>
         `<button data-t="${k}" class="${S.contiTab === k ? 'attivo' : ''}">${t}</button>`).join('')}
     </div>
     <div id="conti-corpo"><div class="vuoto">Carico…</div></div>
@@ -858,7 +860,7 @@ async function vistaConti() {
   $('#btn-spesa').addEventListener('click', () => menuAggiungiSpesa());
   try {
     await caricaCategorie();
-    await ({ mese: contiMese, movimenti: contiMovimenti, ricorrenti: contiRicorrenti, energia: contiEnergia, altro: contiAltro })[S.contiTab]();
+    await ({ mese: contiMese, movimenti: contiMovimenti, ricorrenti: contiRicorrenti, patrimonio: contiPatrimonio, energia: contiEnergia, altro: contiAltro })[S.contiTab]();
   } catch (e) { $('#conti-corpo').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; }
 }
 
@@ -1129,8 +1131,68 @@ async function contiEnergia() {
       <div class="testa-cat"><b>${esc(b.fornitore)} ${b.periodo_dal ? `· ${dataIt(b.periodo_dal)} – ${dataIt(b.periodo_al, true)}` : ''}</b><b>${euro(b.importo)}</b></div>
       ${b.confronto ? `<p class="nota" style="color:${b.confronto.anomalia ? 'var(--terracotta)' : 'inherit'}">${b.confronto.anomalia ? '⚠️ ' : '✓ '}${esc(b.confronto.messaggio)}</p>` : `<p class="nota">${b.kwh ? `${fmt(b.kwh)} kWh in bolletta` : 'kWh non letti dalla mail'}</p>`}</div>`).join('')
       : '<div class="card"><p class="nota" style="margin:0">Le bollette arrivano dalla mail quando colleghiamo le caselle: qui le confronto con i kWh misurati dal contatore di casa.</p></div>'}</div>
+    <div class="sezione"><h2>🩺 Salute dell'impianto</h2></div><div id="box-impianto"><div class="card"><p class="nota" style="margin:0">Carico…</p></div></div>
     ${mancano ? `<p class="nota" style="text-align:center;margin-top:14px">${mancano} sensori non ancora collegati (Impostazioni → App → Magazzino Casa).</p>` : ''}`;
   legaNavMese(el);
+  boxImpianto($('#box-impianto', el));
+}
+
+async function boxImpianto(box) {
+  try {
+    const r = await api('impianto');
+    const righe = r.fv.map((f) => {
+      const giorni = Object.entries(f.storia).slice(-7);
+      if (!giorni.length) return `<div class="riga-prev"><b>${esc(f.nome)}</b><span>primo controllo stasera alle 21</span><b></b></div>`;
+      const barre = giorni.map(([g, [reale, prev]]) => { const p = prev ? Math.min(150, Math.round((reale / prev) * 100)) : null;
+        return `<div class="barra-g" title="${dataIt(g)}: ${fmt(reale)} di ${fmt(prev)} kWh"><span style="height:${p == null ? 0 : Math.max(4, p / 1.5)}px;background:${p != null && p < 70 ? 'var(--terracotta)' : 'var(--salvia)'}"></span><small>${new Date(g + 'T12:00').toLocaleDateString('it-IT', { weekday: 'narrow' })}</small></div>`; }).join('');
+      const [ur, up] = giorni[giorni.length - 1][1];
+      return `<div class="impianto-fv"><div><b>${esc(f.nome)}</b><div class="nota" style="margin:0">ieri/oggi ${fmt(ur)} kWh su ${fmt(up)} previsti</div></div><div class="barre">${barre}</div></div>`;
+    }).join('');
+    const notti = Object.entries(r.pozzo_notti || {}).slice(-7);
+    box.innerHTML = `<div class="card">${righe || '<p class="nota" style="margin:0">Collega i sensori del fotovoltaico nell\'opzione fv_confronto.</p>'}
+      ${r.batteria_max_oggi != null ? `<p class="nota">🔋 Carica massima della batteria oggi: <b>${fmt(r.batteria_max_oggi)}%</b></p>` : ''}
+      ${notti.length ? `<p class="nota">💧 Pompa di notte (1–5): ${notti.map(([g, v]) => `${new Date(g + 'T12:00').toLocaleDateString('it-IT', { weekday: 'short' })} ${Math.round(v * 1000)} Wh`).join(' · ')}</p>` : ''}
+      <p class="nota">Avviso se il fotovoltaico rende sotto il 70% della previsione per 3 giorni, se la batteria non si carica in una giornata di sole, se la pompa lavora di notte o si accende troppe volte.</p></div>`;
+  } catch (e) { box.innerHTML = ''; }
+}
+
+async function contiPatrimonio() {
+  const p = await api('patrimonio');
+  const el = $('#conti-corpo');
+  const st = p.storico;
+  const grafico = st.length > 1 ? (() => {
+    const W = 340, H = 90, vs = st.map((x) => x.netto), mn = Math.min(...vs), mx = Math.max(...vs);
+    const x = (i) => 10 + (i / (st.length - 1)) * (W - 20), y = (v) => H - 12 - ((v - mn) / (mx - mn || 1)) * (H - 24);
+    return `<svg viewBox="0 0 ${W} ${H}" class="grafico-netto"><path d="${vs.map((v, i) => `${i ? 'L' : 'M'}${x(i)},${y(v)}`).join(' ')}" fill="none" stroke="var(--salvia-scura)" stroke-width="2"/>
+      ${vs.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="3" fill="var(--salvia-scura)"/>`).join('')}</svg>`;
+  })() : '';
+  el.innerHTML = `
+    <div class="card previsione">
+      <div class="nota" style="margin:0">Patrimonio netto</div>
+      <div class="totale-grande" style="color:${p.netto < 0 ? 'var(--terracotta)' : 'var(--salvia-scura)'}">${euro(p.netto)}</div>
+      ${grafico}
+      <div class="riga-prev"><b>Conti</b><span>${p.conti.map((c) => `${esc(c.chi)} al ${dataIt(c.saldo_data)}`).join(' · ') || 'importa un estratto conto'}</span><b>${euro(p.totale_conti, 0)}</b></div>
+      ${p.conti.map((c) => `<div class="riga-prev sotto"><span>${esc(c.chi)}</span><span></span><span>${euro(c.saldo, 0)}</span></div>`).join('')}
+      <div class="riga-prev"><b>Mutui e prestiti</b><span>${p.rate_mese ? `rate ${euro(p.rate_mese, 0)}/mese` : ''}</span><b>− ${euro(p.totale_debiti, 0)}</b></div>
+    </div>
+    <div class="sezione"><h2>Mutui e prestiti</h2><button class="link" id="db-nuovo">＋ Aggiungi</button></div>
+    <div class="lista">${p.debiti.map((d) => `<button class="card riga-semplice" data-deb="${d.id}" style="width:100%;text-align:left;border:0;font:inherit;color:inherit"><div><b>${esc(d.nome)}</b><div class="nota" style="margin:0">${d.rata ? `rata ${euro(d.rata)}` : ''}${d.fine ? ` · fino al ${dataIt(d.fine)}` : ''} · aggiornato al ${dataIt(d.aggiornato)}</div></div><b>${euro(d.residuo, 0)}</b></button>`).join('') || '<p class="nota">Nessun debito inserito. Aggiorna il residuo ogni tanto, per esempio quando arriva il piano di ammortamento.</p>'}</div>
+    <div class="sezione"><h2>⏱️ Straordinari ${new Date().getFullYear()}</h2></div>
+    <div class="card"><div class="totale-grande" style="font-size:26px">${euro(p.straordinari.anno)}</div>
+      ${Object.entries(p.straordinari.per_persona).map(([chi, v]) => `<div class="riga-prev sotto"><span>${esc(chi)}</span><span></span><span>${euro(v, 0)}</span></div>`).join('')}
+      ${Object.keys(p.straordinari.per_mese).length ? `<div class="chips" style="margin-top:8px">${Object.entries(p.straordinari.per_mese).map(([m, v]) => `<span class="chip">${new Date(m + '-15').toLocaleDateString('it-IT', { month: 'short' })} ${euro(v, 0)}</span>`).join('')}</div>` : '<p class="nota">Gli straordinari si riconoscono dagli estratti conto (categoria Straordinari): puoi anche segnarli a mano come entrata.</p>'}
+    </div>`;
+  const form = (d) => {
+    foglio.apri(`<h2>${d ? esc(d.nome) : 'Nuovo mutuo o prestito'}</h2>
+      <label>Nome</label><input id="db-n" value="${esc(d?.nome || '')}" placeholder="es. Mutuo casa">
+      <div class="riga"><div><label>Debito residuo (€)</label><input id="db-r" type="number" inputmode="decimal" step="0.01" value="${d?.residuo ?? ''}"></div><div><label>Rata mensile (€)</label><input id="db-ra" type="number" inputmode="decimal" step="0.01" value="${d?.rata ?? ''}"></div></div>
+      <label>Ultima rata</label><input id="db-f" type="date" value="${esc(d?.fine || '')}">
+      <div class="azioni">${d ? '<button class="btn rosso" id="db-del">Elimina</button>' : '<button class="btn" data-chiudi>Annulla</button>'}<button class="btn primario" id="db-ok">Salva</button></div>`);
+    $('#db-ok').addEventListener('click', async () => { try { await api(d ? `debiti/${d.id}` : 'debiti', { metodo: d ? 'PUT' : 'POST', dati: { nome: $('#db-n').value, residuo: $('#db-r').value, rata: $('#db-ra').value, fine: $('#db-f').value } }); foglio.chiudi(); contiPatrimonio(); } catch (e) { errore(e); } });
+    if (d) $('#db-del').addEventListener('click', async () => { if (!confirm('Eliminare?')) return; try { await api(`debiti/${d.id}`, { metodo: 'DELETE' }); foglio.chiudi(); contiPatrimonio(); } catch (e) { errore(e); } });
+  };
+  $('#db-nuovo', el).addEventListener('click', () => form(null));
+  $$('[data-deb]', el).forEach((b) => b.addEventListener('click', () => form(p.debiti.find((d) => d.id === Number(b.dataset.deb)))));
 }
 
 async function contiAltro() {
@@ -1246,7 +1308,8 @@ async function caricoScontrino(sid, righe, spesa) {
     <div id="sc-righe">${righe.map((r, i) => `
       <div class="riga-scontrino ${r.ignora ? 'ignorata' : ''}" data-i="${i}">
         <div class="testa"><label class="spunta"><input type="checkbox" ${r.ignora ? '' : 'checked'} data-usa><span></span></label>
-          <div class="desc"><b>${esc(r.descrizione)}</b><span class="nota">${fmt(r.quantita)} × ${r.prezzo_unit != null ? euro(r.prezzo_unit) : '—'}${r.prodotto_id && !r.sicuro ? ' · da controllare' : ''}</span></div></div>
+          <div class="desc"><b>${esc(r.descrizione)}</b><span class="nota">${fmt(r.quantita)} × ${r.prezzo_unit != null ? euro(r.prezzo_unit) : '—'}${r.prodotto_id && !r.sicuro ? ' · da controllare' : ''}</span>
+            ${r.garanzia ? '<label class="gar"><input type="checkbox" data-gar checked> 🧾 Aggiungi alle garanzie</label>' : ''}</div></div>
         <div class="corpo-riga">
           <select data-prod>${opzProd(r.prodotto_id)}</select>
           <div class="nuovo" ${r.prodotto_id ? 'hidden' : ''}>
@@ -1268,11 +1331,12 @@ async function caricoScontrino(sid, righe, spesa) {
       const r = righe[Number(riga.dataset.i)];
       const usa = $('[data-usa]', riga).checked;
       return { descrizione: r.descrizione, ignora: !usa, prodotto_id: $('[data-prod]', riga).value || null, nome_nuovo: $('[data-nome]', riga).value,
-        magazzino_id: $('[data-mag]', riga).value, quantita: $('[data-q]', riga).value, prezzo_unit: r.prezzo_unit, scadenza_giorni: $('[data-scad]', riga).value || null };
+        magazzino_id: $('[data-mag]', riga).value, quantita: $('[data-q]', riga).value, prezzo_unit: r.prezzo_unit, scadenza_giorni: $('[data-scad]', riga).value || null,
+        garanzia: !!$('[data-gar]', riga)?.checked, prezzo_totale: r.prezzo_totale };
     });
     try {
       const r = await api(`spese/scontrino/${sid}/carica`, { metodo: 'POST', dati: { righe: dati } });
-      foglio.chiudi(); toast(`Caricati ${r.caricati} prodotti${r.creati ? `, ${r.creati} nuovi` : ''}`);
+      foglio.chiudi(); toast(`Caricati ${r.caricati} prodotti${r.creati ? `, ${r.creati} nuovi` : ''}${r.garanzie ? ` · ${r.garanzie} garanzie` : ''}`);
       await caricaProdotti(); if (S.vista === 'home') vistaHome();
     } catch (e) { errore(e); }
   });
@@ -1313,4 +1377,62 @@ async function cardPrevisione(box) {
       ${p.ricorrenti.length ? `<div class="nota" style="margin:10px 0 2px">In arrivo entro fine mese</div><div class="chips">${p.ricorrenti.map((r) => `<span class="chip">${r.icona || '🔁'} ${esc(r.nome)}${r.importo ? ` ${euro(r.importo, 0)}` : ''}</span>`).join('')}</div>` : ''}
       <p class="nota">Stima: spesa media al giorno degli ultimi 3 mesi e stipendi al giorno solito.</p></div>`;
   } catch (e) { box.innerHTML = ''; }
+}
+
+
+/* ===== garanzie e manuali ===== */
+async function preparaAllegato(f) {
+  if (f.type === 'application/pdf') return leggiFile(f);
+  const url = URL.createObjectURL(f);
+  const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
+  const k = Math.min(1, 2000 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+async function vistaGaranzie() {
+  intestazione({ titolo: 'Garanzie e manuali', sopra: 'Oggetti di casa', indietro: true });
+  let xs;
+  try { xs = await api('garanzie'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
+  const attive = xs.filter((g) => !g.archiviata), arch = xs.filter((g) => g.archiviata);
+  const riga = (g) => `<button class="card riga-farmaco" data-g="${g.id}">
+      <div class="ico">${g.manuale ? '📘' : '🧾'}</div>
+      <div class="corpo"><b>${esc(g.oggetto)}</b>${g.marca || g.modello ? `<div class="nota" style="margin:0">${esc([g.marca, g.modello].filter(Boolean).join(' '))}</div>` : ''}
+        <div class="chips">${g.giorni < 0 ? '<span class="chip">garanzia scaduta</span>' : `<span class="chip ${g.giorni <= 60 ? 'miele' : 'salvia'}">garanzia fino al ${dataIt(g.scade, true)}</span>`}
+          ${g.scontrino ? '<span class="chip">scontrino</span>' : '<span class="chip miele">manca lo scontrino</span>'}${g.manuale ? '<span class="chip">manuale</span>' : ''}</div></div></button>`;
+  $('#main').innerHTML = `<div class="dentro">
+    <div class="lista">${attive.length ? attive.map(riga).join('') : '<div class="vuoto"><div class="grande">🧾</div><p>Fotografa lo scontrino quando compri un elettrodomestico o un oggetto importante: ti avviso 60 giorni prima che scada la garanzia.</p></div>'}</div>
+    ${arch.length ? `<details class="storico"><summary>Archiviate (${arch.length})</summary><div class="lista">${arch.map(riga).join('')}</div></details>` : ''}
+    <p class="nota" style="text-align:center">Per i consumatori la garanzia legale in Italia è di 2 anni: se il venditore ne offre di più, cambia la durata.</p>
+    <button class="fab" id="gar-nuova">＋ Oggetto</button></div>`;
+  $('#gar-nuova').addEventListener('click', () => formGaranzia(null));
+  $$('[data-g]').forEach((b) => b.addEventListener('click', () => formGaranzia(xs.find((g) => g.id === Number(b.dataset.g)))));
+}
+function formGaranzia(g) {
+  const nuova = !g;
+  const v = g || { oggetto: '', marca: '', modello: '', negozio: '', acquisto: oggiISO(), mesi: 24, prezzo: '', nota: '', archiviata: 0 };
+  const allegato = (campo, etichetta) => `<div class="allegato"><span>${etichetta}</span>${v[campo] ? `<a href="garanzie/${v[campo]}" target="_blank" rel="noopener">Apri</a>` : '<span class="nota" style="margin:0">nessuno</span>'}
+      <label class="btn piccolo">${v[campo] ? 'Sostituisci' : 'Aggiungi'}<input type="file" accept="image/*,application/pdf" data-file="${campo}" hidden></label><span class="nota" data-stato="${campo}" style="margin:0"></span></div>`;
+  foglio.apri(`<h2>${nuova ? 'Nuovo oggetto' : esc(v.oggetto)}</h2>
+    <label>Cos'è</label><input id="g-o" value="${esc(v.oggetto)}" placeholder="es. Lavatrice">
+    <div class="riga"><div><label>Marca</label><input id="g-ma" value="${esc(v.marca || '')}"></div><div><label>Modello</label><input id="g-mo" value="${esc(v.modello || '')}"></div></div>
+    <div class="riga"><div><label>Acquistato il</label><input id="g-a" type="date" value="${esc(v.acquisto)}"></div><div><label>Garanzia (mesi)</label><input id="g-m" type="number" inputmode="numeric" min="1" value="${v.mesi}"></div></div>
+    <div class="riga"><div><label>Negozio</label><input id="g-n" value="${esc(v.negozio || '')}"></div><div><label>Prezzo (€)</label><input id="g-p" type="number" inputmode="decimal" step="0.01" value="${v.prezzo ?? ''}"></div></div>
+    <label>Nota</label><input id="g-no" value="${esc(v.nota || '')}" placeholder="es. estensione di garanzia, codice assistenza">
+    ${allegato('scontrino', '🧾 Scontrino')}${allegato('manuale', '📘 Manuale')}
+    ${!nuova ? `<label class="interruttore"><span>Archivia (non ce l'ho più)</span><input type="checkbox" id="g-arch" ${v.archiviata ? 'checked' : ''}></label>` : ''}
+    <div class="azioni">${nuova ? '<button class="btn" data-chiudi>Annulla</button>' : '<button class="btn rosso" id="g-del">Elimina</button>'}<button class="btn primario" id="g-ok">Salva</button></div>`);
+  const file = {};
+  $$('[data-file]', foglio.el).forEach((i) => i.addEventListener('change', async () => {
+    const f = i.files[0]; if (!f) return;
+    $(`[data-stato="${i.dataset.file}"]`, foglio.el).textContent = 'preparo…';
+    try { file[i.dataset.file] = await preparaAllegato(f); $(`[data-stato="${i.dataset.file}"]`, foglio.el).textContent = `✓ ${f.name}`; } catch (e) { errore(e); }
+  }));
+  $('#g-ok', foglio.el).addEventListener('click', async () => {
+    const dati = { oggetto: $('#g-o').value, marca: $('#g-ma').value, modello: $('#g-mo').value, acquisto: $('#g-a').value, mesi: $('#g-m').value,
+      negozio: $('#g-n').value, prezzo: $('#g-p').value, nota: $('#g-no').value, archiviata: $('#g-arch')?.checked || false,
+      scontrino_dati: file.scontrino, manuale_dati: file.manuale };
+    try { await api(nuova ? 'garanzie' : `garanzie/${g.id}`, { metodo: nuova ? 'POST' : 'PUT', dati }); toast('Salvato'); foglio.chiudi(); vistaGaranzie(); } catch (e) { errore(e); }
+  });
+  if (!nuova) $('#g-del', foglio.el).addEventListener('click', async () => { if (!confirm(`Eliminare «${v.oggetto}» con i suoi allegati?`)) return; try { await api(`garanzie/${g.id}`, { metodo: 'DELETE' }); foglio.chiudi(); vistaGaranzie(); } catch (e) { errore(e); } });
 }

@@ -98,23 +98,33 @@ class Casa:
             mag_suggerito = magazzini.get(str(r.get("magazzino") or ""), None)
             out.append({"descrizione": desc[:80], "quantita": q, "prezzo_totale": prezzo,
                         "prezzo_unit": round(prezzo / q, 3) if prezzo and q else None,
-                        "prodotto_id": a["prodotto_id"], "sicuro": a["sicuro"], "ignora": a.get("ignora", False) or bool(r.get("non_casa")),
+                        "prodotto_id": a["prodotto_id"], "sicuro": a["sicuro"], "ignora": a.get("ignora", False) or bool(r.get("non_casa")) or bool(r.get("garanzia")),
                         "nome_nuovo": (r.get("nome") or desc).strip()[:60], "magazzino_id": mag_suggerito,
-                        "scadenza_giorni": int(r["scadenza_giorni"]) if str(r.get("scadenza_giorni") or "").isdigit() else None})
+                        "scadenza_giorni": int(r["scadenza_giorni"]) if str(r.get("scadenza_giorni") or "").isdigit() else None,
+                        "garanzia": bool(r.get("garanzia"))})
         return out
 
     def istruzioni_righe(self):
         mags = ", ".join(m["nome"] for m in self.db.magazzini())
         return (', "righe":[{"descrizione":"testo della riga come stampato","nome":"nome comune del prodotto, es. Latte intero",'
-                '"quantita":1,"prezzo":1.29,"magazzino":"uno tra: ' + mags + '","scadenza_giorni":null,"non_casa":false}]. '
+                '"quantita":1,"prezzo":1.29,"magazzino":"uno tra: ' + mags + '","scadenza_giorni":null,"non_casa":false,"garanzia":false}]. '
                 "righe = ogni prodotto comprato (una riga per articolo, quantita = pezzi, prezzo = totale della riga dopo gli sconti). "
                 "Non mettere sconti, buoni, sacchetti o totali tra le righe. scadenza_giorni solo per freschi (es. latte 7, carne 3), altrimenti null. "
-                "non_casa = true per cose che non si tengono in dispensa (es. bar, ristorante, carburante).")
+                "non_casa = true per cose che non si tengono in dispensa (es. bar, ristorante, carburante). "
+                "garanzia = true per elettrodomestici, elettronica, attrezzi e mobili (oggetti con garanzia), false per cibo e consumabili.")
 
     def carica_righe(self, sid, righe):
         """Carica in magazzino le righe confermate e ricorda gli abbinamenti."""
-        caricati, creati = 0, 0
+        caricati, creati, garanzie = 0, 0, 0
         oggi = date.today()
+        spesa = self.db.one("SELECT * FROM spese WHERE id = ?", (sid,)) if sid else None
+        for r in righe:
+            if r.get("garanzia") and not r.get("ignora_garanzia"):
+                self.mag.beni.salva_garanzia(None, {"oggetto": (r.get("nome_nuovo") or r.get("descrizione") or "")[:80],
+                                                    "acquisto": (spesa or {}).get("data") or oggi.isoformat(),
+                                                    "negozio": (spesa or {}).get("esercente") or (spesa or {}).get("descrizione"),
+                                                    "prezzo": r.get("prezzo_totale"), "spesa_id": sid, "mesi": 24})
+                garanzie += 1
         for r in righe:
             if not r.get("ignora") and not r.get("prodotto_id") and (num(r.get("quantita")) or 0) > 0:
                 if not (r.get("nome_nuovo") or r.get("descrizione") or "").strip() or not r.get("magazzino_id"):
@@ -142,7 +152,7 @@ class Casa:
             caricati += 1
         if sid:
             self.db.kv_set(f"scontrino_caricato:{sid}", datetime.now().isoformat(timespec="minutes"))
-        return {"caricati": caricati, "creati": creati}
+        return {"caricati": caricati, "creati": creati, "garanzie": garanzie}
 
     # ================= menu della settimana =================
     async def asilo_settimana(self):
@@ -306,3 +316,145 @@ class Casa:
         if farm:
             pezzi.append(f"Farmacia di turno: {farm['nome']} a {farm['comune']}.")
         return " ".join(pezzi) or "Oggi niente di particolare in casa."
+
+
+# ================= salute dell'impianto =================
+UNITA_KWH = {"wh": 0.001, "kwh": 1.0, "mwh": 1000.0}
+
+
+class Impianto:
+    """Controlli serali e notturni: fotovoltaico contro la previsione, batteria, pompa del pozzo."""
+
+    def __init__(self, mag):
+        self.mag = mag
+        self.db = mag.db
+        self.opt = mag.opt
+
+    def _storia(self, chiave, giorni=21):
+        r = self.db.kv_get(chiave)
+        return json.loads(r["valore"]) if r else {}
+
+    def _salva_storia(self, chiave, storia, giorni=30):
+        tieni = dict(sorted(storia.items())[-giorni:])
+        self.db.kv_set(chiave, json.dumps(tieni))
+
+    async def _kwh_oggi(self, entita):
+        st = await self.mag.ha.get_state(entita)
+        unita = str(((st or {}).get("attributes") or {}).get("unit_of_measurement") or "kWh").lower()
+        inizio = datetime.combine(date.today(), datetime.min.time()).astimezone()
+        righe = await self.mag.ha.variazione(entita, inizio.isoformat(), datetime.now().astimezone().isoformat(), "hour")
+        return sum(x["valore"] for x in righe) * UNITA_KWH.get(unita, 1.0)
+
+    async def stato(self, entita):
+        st = await self.mag.ha.get_state(entita)
+        return num((st or {}).get("state"))
+
+    def coppie_fv(self):
+        out = []
+        for pezzo in str(self.opt.get("fv_confronto") or "").split(","):
+            if ">" in pezzo:
+                prod, prev = (x.strip() for x in pezzo.split(">", 1))
+                if prod and prev:
+                    out.append((prod, prev))
+        return out
+
+    async def controllo_serale(self):
+        """Alle 21: rendimento di ogni impianto contro Forecast.Solar e carica massima della batteria."""
+        oggi = date.today().isoformat()
+        soglia = float(self.opt.get("soglia_rendimento_fv") or 70) / 100
+        prev_tot = 0.0
+        for prod, prev in self.coppie_fv():
+            try:
+                reale = await self._kwh_oggi(prod)
+            except Exception as e:
+                log.info("Produzione %s non letta: %s", prod, e)
+                continue
+            atteso = await self.stato(prev)
+            if atteso is None:
+                continue
+            prev_tot += atteso
+            chiave = f"fv_storia:{prod}"
+            storia = self._storia(chiave)
+            storia[oggi] = [round(reale, 2), round(atteso, 2)]
+            self._salva_storia(chiave, storia)
+            giorni_validi = [(d, r, a) for d, (r, a) in sorted(storia.items())[-3:] if a >= 2]
+            if len(giorni_validi) == 3 and all(r < a * soglia for _, r, a in giorni_validi) and not self.db.avviso_inviato(f"fv_basso:{prod}:{oggi[:7]}"):
+                if not any(self.db.avviso_inviato(f"fv_basso:{prod}:{(date.today() - timedelta(days=i)).isoformat()}") for i in range(7)):
+                    self.db.segna_avviso(f"fv_basso:{prod}:{oggi}")
+                    nome = (await self.mag.ha.get_state(prod) or {}).get("attributes", {}).get("friendly_name", prod)
+                    media = sum(r / a for _, r, a in giorni_validi) / 3 * 100
+                    await self.mag.notifica("☀️ Il fotovoltaico rende poco",
+                                            f"{nome}: negli ultimi 3 giorni ha prodotto in media il {media:.0f}% del previsto. "
+                                            "Controlla pannelli (sporco, ombre) e inverter.", tag="mag_fv", gruppo="energia")
+        batt_e = self.opt.get("sensore_batteria")
+        if batt_e:
+            massimo = self.db.kv_get(f"batt_max:{oggi}")
+            mx = float(massimo["valore"]) if massimo else None
+            if mx is not None and prev_tot >= 8 and mx < float(self.opt.get("batteria_minima_giorno") or 30) \
+                    and not self.db.avviso_inviato(f"batt_bassa:{oggi}"):
+                self.db.segna_avviso(f"batt_bassa:{oggi}")
+                await self.mag.notifica("🔋 La batteria non si è caricata",
+                                        f"Oggi era prevista una buona produzione ({prev_tot:.0f} kWh) ma la batteria è arrivata al massimo al {mx:.0f}%. "
+                                        "Controlla l'inverter Huawei o le impostazioni di carica.", tag="mag_batt", gruppo="energia")
+
+    async def campiona(self):
+        """Ogni 5 minuti: carica massima della batteria e accensioni della pompa."""
+        oggi = date.today().isoformat()
+        batt_e = self.opt.get("sensore_batteria")
+        if batt_e:
+            v = await self.stato(batt_e)
+            if v is not None:
+                r = self.db.kv_get(f"batt_max:{oggi}")
+                if not r or v > float(r["valore"]):
+                    self.db.kv_set(f"batt_max:{oggi}", str(v))
+        acc_e = self.opt.get("sensore_pozzo_accensioni_ora")
+        soglia = int(self.opt.get("soglia_accensioni_ora") or 15)
+        if acc_e:
+            v = await self.stato(acc_e)
+            ora_k = datetime.now().strftime("%Y-%m-%dT%H")
+            recente = any(self.db.avviso_inviato(f"pozzo_acc:{(datetime.now() - timedelta(hours=h)).strftime('%Y-%m-%dT%H')}") for h in range(6))
+            if v is not None and v >= soglia and not recente:
+                self.db.segna_avviso(f"pozzo_acc:{ora_k}")
+                await self.mag.notifica("💧 Pompa del pozzo: troppe accensioni",
+                                        f"{v:.0f} accensioni nell'ultima ora. Può essere una perdita, un rubinetto aperto o un problema all'autoclave/vaso d'espansione.",
+                                        tag="mag_pozzo", gruppo="energia")
+
+    async def controllo_notte(self):
+        """Alle 5: energia della pompa dell'acqua di casa tra l'1 e le 5, confrontata con le notti precedenti."""
+        ent = self.opt.get("sensore_pozzo_energia")
+        if not ent:
+            return
+        oggi = date.today()
+        inizio = datetime.combine(oggi, datetime.min.time()).replace(hour=1).astimezone()
+        fine = inizio.replace(hour=5)
+        try:
+            st = await self.mag.ha.get_state(ent)
+            unita = str(((st or {}).get("attributes") or {}).get("unit_of_measurement") or "kWh").lower()
+            righe = await self.mag.ha.variazione(ent, inizio.isoformat(), fine.isoformat(), "hour")
+        except Exception as e:
+            log.info("Pozzo non letto: %s", e)
+            return
+        kwh = sum(x["valore"] for x in righe) * UNITA_KWH.get(unita, 1.0)
+        storia = self._storia("pozzo_notti")
+        precedenti = [v for _, v in sorted(storia.items())[-14:]]
+        storia[oggi.isoformat()] = round(kwh, 4)
+        self._salva_storia("pozzo_notti", storia)
+        if len(precedenti) < 5:
+            return
+        base = statistics.median(precedenti)
+        soglia = max(float(self.opt.get("pozzo_notte_kwh") or 0.05), base * 3)
+        if kwh > soglia and not self.db.avviso_inviato(f"pozzo_notte:{oggi.isoformat()}"):
+            self.db.segna_avviso(f"pozzo_notte:{oggi.isoformat()}")
+            await self.mag.notifica("💧 La pompa del pozzo ha lavorato di notte",
+                                    f"Tra l'1 e le 5 ha consumato {kwh * 1000:.0f} Wh (di solito {base * 1000:.0f} Wh). "
+                                    "Se nessuno ha usato acqua, controlla perdite, scarichi del WC e irrigazione.", tag="mag_pozzo_notte", gruppo="energia")
+
+    async def riepilogo(self):
+        out = {"fv": [], "batteria_max_oggi": None, "pozzo_notti": self._storia("pozzo_notti")}
+        for prod, prev in self.coppie_fv():
+            st = await self.mag.ha.get_state(prod)
+            out["fv"].append({"sensore": prod, "nome": ((st or {}).get("attributes") or {}).get("friendly_name", prod),
+                              "storia": self._storia(f"fv_storia:{prod}")})
+        r = self.db.kv_get(f"batt_max:{date.today().isoformat()}")
+        out["batteria_max_oggi"] = float(r["valore"]) if r else None
+        return out

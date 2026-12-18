@@ -78,3 +78,20 @@ configuration:
     description: Potenza immessa in rete oltre cui arriva l'avviso (una volta al giorno, tra le 8 e le 18)
   soglia_batteria:
     name: Batteria almeno al (%)
+  fv_confronto:
+    name: Fotovoltaico da confrontare con la previsione
+    description: Coppie "contatore produzione>previsione di oggi" separate da virgola, es. sensor.inverter_totale>sensor.energy_production_today
+  soglia_rendimento_fv:
+    name: Avviso se il fotovoltaico rende meno del (%)
+    description: Della previsione, per 3 giorni di fila
+  batteria_minima_giorno:
+    name: Avviso se in una giornata di sole la batteria non supera il (%)
+  sensore_pozzo_energia:
+    name: Sensore energia della pompa dell'acqua di casa (kWh)
+    description: Per accorgersi se la pompa lavora di notte (possibile perdita)
+  sensore_pozzo_accensioni_ora:
+    name: Sensore accensioni della pompa nell'ultima ora
+  soglia_accensioni_ora:
+    name: Avviso oltre (accensioni in un'ora)
+  pozzo_notte_kwh:
+    name: Consumo notturno minimo per l'avviso (kWh, tra l'1 e le 5)

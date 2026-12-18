@@ -42,6 +42,12 @@ In Salute → Terapie imposti farmaco, quantità, ogni quante ore e per quanti g
 - **Previsione di fine mese**: parte dal saldo dell'ultimo estratto Cassa Rurale importato.
 - **Riepilogo della giornata**: `sensor.casa_giornata`, attributo `frase`, da far leggere ad Alexa.
 
+## Impianto, garanzie, patrimonio
+
+- **Impianto**: `fv_confronto` accetta coppie `contatore>previsione` (es. il contatore totale dell'inverter e `sensor.energy_production_today` di Forecast.Solar). Il controllo gira alle 21; quello della pompa alle 5.
+- **Garanzie e manuali**: dalla Home. Durata predefinita 24 mesi (garanzia legale), modificabile.
+- **Patrimonio**: Conti → Patrimonio. I saldi vengono dagli estratti Cassa Rurale importati, mutui e prestiti si aggiornano a mano.
+
 ## Installazione
 
 1. Impostazioni → App → Installa app → ⋮ → **Repository** → `https://github.com/miandavide-arch/ha-addons-villamain`

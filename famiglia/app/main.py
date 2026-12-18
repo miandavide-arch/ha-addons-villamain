@@ -15,8 +15,9 @@ from aiohttp import web
 from db import (COLORI_BABYSITTER, GIORNI, TIPI_APPUNTAMENTO, appuntamenti, MESI, Store, durata_testo, leggi_frase_turno, lista_parlata, piu_mesi, righe)
 from errori import ApiError, estrai_json
 from ha import HAClient
+from vita import GIORNI_BREVI, Vita
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DATA_DIR = Path(os.environ.get("FAM_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 MEDIA_DIR = Path("/media/famiglia")
@@ -31,6 +32,7 @@ OPZIONI_DEFAULT = {
     "ora_sera": "19:30",
     "calendario": "",
     "ai_task_entity": "",
+    "sensore_km": "",
 }
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -89,6 +91,7 @@ class Famiglia:
         self.bambini = [b.strip() for b in str(self.opt.get("bambini") or "").split(",") if b.strip()]
         self.persone = [b.strip() for b in str(self.opt["chi_paga"]).split(",") if b.strip()]
         self.db = Store(str(DATA_DIR / "famiglia.db"))
+        self.vita = Vita(self)
         self.ha = HAClient()
         self.panel_url = None
         self._task = None
@@ -162,6 +165,12 @@ class Famiglia:
         if app:
             frase.append("Pediatra: " + "; ".join(f"{a['bambino']}, {a['titolo']} {'oggi' if a['giorni'] == 0 else 'domani'}"
                                                    + (f" alle {a['ora']}" if a["ora"] else "") for a in app))
+        att = self.vita.attivita_del(oggi)
+        if att:
+            frase.append("Oggi: " + "; ".join(self.vita.frase_attivita(a) for a in att))
+        comp = [c for c in self.vita.compleanni() if c["giorni"] <= 1]
+        if comp:
+            frase.append("Compleanni: " + "; ".join(f"{c['nome']} {'oggi' if c['giorni'] == 0 else 'domani'}" for c in comp))
         if vicini:
             frase.append("Scadenze: " + "; ".join(f"{s['titolo']}{' di ' + s['persona'] if s['persona'] else ''} "
                                                   + ("oggi" if s["giorni"] == 0 else "domani" if s["giorni"] == 1 else
@@ -175,6 +184,9 @@ class Famiglia:
             "friendly_name": "Famiglia – appuntamenti pediatra", "icon": "mdi:stethoscope", "unit_of_measurement": "appuntamenti",
             "elenco": [f"{a['icona']} {a['bambino']}: {a['titolo']} {date.fromisoformat(a['data']).strftime('%d/%m')}{' ' + a['ora'] if a['ora'] else ''}"
                        for a in prossimi if a["giorni"] >= 0][:10]})
+        await self.ha.set_state("sensor.famiglia_attivita_oggi", len(att), {
+            "friendly_name": "Famiglia – attività di oggi", "icon": "mdi:human-child", "unit_of_measurement": "attività",
+            "elenco": [self.vita.frase_attivita(a) for a in att]})
         settimana = {}
         for i in range(9):
             d = oggi + timedelta(days=i)
@@ -239,6 +251,7 @@ class Famiglia:
 
     async def avvisi_sera(self):
         await self.avvisi_appuntamenti([(1, "domani")])
+        await self.avvisi_attivita_domani()
         domani = date.today() + timedelta(days=1)
         avvisi = self.db.avvisi_del(domani)
         ch = self.db.chiusura(domani)
@@ -248,8 +261,65 @@ class Famiglia:
             await self.notifica("🎒 Per domani all'asilo", "\n".join(f"• {a['testo']}" + (f" ({a['bambino']})" if a["bambino"] else "") for a in avvisi),
                                 tag="fam_avvisi_asilo")
 
+    async def avvisi_compleanni(self):
+        for c in self.vita.compleanni():
+            if c["giorni"] not in (0, 7):
+                continue
+            k = f"comp:{c['id']}:{c['prossimo']}:{c['giorni']}"
+            if self.db.avviso_inviato(k):
+                continue
+            self.db.segna_avviso(k)
+            anni = f" ({c['anni']} anni)" if c["anni"] else ""
+            if c["giorni"] == 0:
+                await self.notifica(f"🎂 Oggi è il compleanno di {c['nome']}{anni}", c["idee"] and f"Idee regalo: {c['idee']}" or "Ricordati di fare gli auguri!",
+                                    tag=f"fam_comp_{c['id']}", gruppo="compleanni")
+            else:
+                await self.notifica(f"🎁 Tra una settimana compie gli anni {c['nome']}{anni}",
+                                    f"Il {date.fromisoformat(c['prossimo']).strftime('%d/%m')}." + (f" Idee: {c['idee']}" if c["idee"] else " Ancora nessuna idea regalo segnata."),
+                                    tag=f"fam_comp_{c['id']}", gruppo="compleanni")
+
+    async def km_auto(self):
+        ent = (self.opt.get("sensore_km") or "").strip()
+        if not ent:
+            return None
+        st = await self.ha.get_state(ent)
+        try:
+            return round(float((st or {}).get("state")))
+        except (TypeError, ValueError):
+            return None
+
+    async def avvisi_km(self):
+        ent = (self.opt.get("sensore_km") or "").strip()
+        if not ent:
+            return
+        st = await self.ha.get_state(ent)
+        try:
+            km = float((st or {}).get("state"))
+        except (TypeError, ValueError):
+            return
+        for s in self.db.q("SELECT * FROM scadenze WHERE attiva = 1 AND km IS NOT NULL"):
+            mancano = s["km"] - km
+            for soglia in (1000, 0):
+                k = f"km:{s['id']}:{s['km']}:{soglia}"
+                if mancano <= soglia and not self.db.avviso_inviato(k):
+                    self.db.segna_avviso(f"km:{s['id']}:{s['km']}:1000")
+                    self.db.segna_avviso(k)
+                    testo = f"Mancano {mancano:.0f} km" if mancano > 0 else f"Superato di {-mancano:.0f} km"
+                    await self.notifica(f"{s['icona']} {s['titolo']}", f"{testo} (a {s['km']:,} km; ora {km:,.0f}).".replace(",", "."),
+                                        tag=f"fam_scad_{s['id']}", azioni=[{"action": f"FAMSR_{s['id']}", "title": "✓ Fatto"}])
+                    break
+
+    async def avvisi_attivita_domani(self):
+        domani = date.today() + timedelta(days=1)
+        att = self.vita.attivita_del(domani)
+        if att and not self.db.avviso_inviato(f"att:{domani.isoformat()}"):
+            self.db.segna_avviso(f"att:{domani.isoformat()}")
+            await self.notifica("🧸 Domani", "\n".join(self.vita.frase_attivita(a) for a in att), tag="fam_attivita", gruppo="attivita")
+
     async def avvisi_scadenze(self):
         await self.avvisi_appuntamenti([(0, "oggi"), (7, "tra una settimana")])
+        await self.avvisi_compleanni()
+        await self.avvisi_km()
         for s in self.db.scadenze():
             soglie = sorted({int(x) for x in re.findall(r"\d+", s["avvisi"] or "")} | {0}, reverse=True)
             for soglia in soglie:
@@ -377,7 +447,7 @@ def crea_app():
     async def stato(request):
         return web.json_response({"versione": VERSION, "connesso": fam.ha.connesso, "ha": fam.ha.enabled, "bambini": fam.bambini,
                                   "persone": fam.persone, "calendario": fam.opt.get("calendario"), "ora_sera": fam.opt["ora_sera"],
-                                  "ora_avvisi": fam.opt["ora_avvisi"]})
+                                  "ora_avvisi": fam.opt["ora_avvisi"], "km_auto": await fam.km_auto()})
 
     async def oggi(request):
         o = date.today()
@@ -395,6 +465,9 @@ def crea_app():
             "scadenze": [s for s in db.scadenze() if s["giorni"] <= 45][:5],
             "prossimi_avvisi": db.q("SELECT * FROM avvisi_asilo WHERE data >= ? ORDER BY data LIMIT 5", (o.isoformat(),)),
             "chiusure": db.q("SELECT * FROM chiusure WHERE al >= ? ORDER BY dal LIMIT 3", (o.isoformat(),)),
+            "attivita_oggi": fam.vita.attivita_del(o),
+            "attivita_domani": fam.vita.attivita_del(o + timedelta(days=1)),
+            "compleanni": [c for c in fam.vita.compleanni() if c["giorni"] <= 14],
         })
 
     # --- menu -------------------------------------------------------------
@@ -581,6 +654,66 @@ button{{margin-top:24px;padding:12px 18px;border-radius:12px;border:0;background
 <button onclick="window.print()">Stampa o salva in PDF</button></body></html>"""
         return web.Response(text=html, content_type="text/html")
 
+    # --- crescita, compleanni, attività ------------------------------------
+    async def crescita(request):
+        return web.json_response({"bimbi": fam.vita.bimbi()})
+
+    async def salva_bimbo(request):
+        d = await corpo(request)
+        nome = request.match_info["nome"]
+        fam.vita.salva_bimbo(nome, data_iso(d.get("nascita")), d.get("sesso"))
+        await invia_misura(nome)
+        return web.json_response({"bimbi": fam.vita.bimbi()})
+
+    async def invia_misura(nome):
+        b = next((x for x in fam.vita.bimbi() if x["nome"] == nome), None)
+        if b:
+            await fam.ha.fire_event("famiglia_bambino", {"nome": nome, "nascita": b["nascita"],
+                                                         "peso": b["peso"]["peso"] if b["peso"] else None,
+                                                         "peso_data": b["peso"]["data"] if b["peso"] else None})
+
+    async def aggiungi_misura(request):
+        d = await corpo(request)
+        fam.vita.aggiungi_misura(d)
+        await invia_misura(d.get("bambino"))
+        return web.json_response({"bimbi": fam.vita.bimbi()})
+
+    async def elimina_misura(request):
+        r = db.one("SELECT bambino FROM misure WHERE id = ?", (int(request.match_info["id"]),))
+        db.x("DELETE FROM misure WHERE id = ?", (int(request.match_info["id"]),))
+        if r:
+            await invia_misura(r["bambino"])
+        return web.json_response({"bimbi": fam.vita.bimbi()})
+
+    async def compleanni(request):
+        return web.json_response(fam.vita.compleanni())
+
+    async def salva_compleanno(request):
+        cid = int(request.match_info.get("id", 0)) or None
+        fam.vita.salva_compleanno(cid, await corpo(request))
+        fam.cambiato()
+        return web.json_response(fam.vita.compleanni())
+
+    async def elimina_compleanno(request):
+        db.x("DELETE FROM compleanni WHERE id = ?", (int(request.match_info["id"]),))
+        return web.json_response(fam.vita.compleanni())
+
+    async def attivita(request):
+        oggi_d = date.today()
+        return web.json_response({"attivita": fam.vita.attivita(),
+                                  "settimana": {(oggi_d + timedelta(days=i)).isoformat(): fam.vita.attivita_del(oggi_d + timedelta(days=i)) for i in range(7)}})
+
+    async def salva_attivita(request):
+        aid = int(request.match_info.get("id", 0)) or None
+        fam.vita.salva_attivita(aid, await corpo(request), ora_hhmm)
+        fam.cambiato()
+        return await attivita(request)
+
+    async def elimina_attivita(request):
+        db.x("DELETE FROM attivita WHERE id = ?", (int(request.match_info["id"]),))
+        fam.cambiato()
+        return await attivita(request)
+
     # --- pediatra e vaccini ----------------------------------------------
     async def pediatra(request):
         return web.json_response({"appuntamenti": appuntamenti(db), "tipi": TIPI_APPUNTAMENTO,
@@ -657,10 +790,11 @@ button{{margin-top:24px;padding:12px 18px;border-radius:12px;border:0;background
         avvisi = ",".join(str(int(x)) for x in re.findall(r"\d+", str(d.get("avvisi") or "30,7,1"))) or "30,7,1"
         ripeti = int(numero(d.get("ripeti_mesi"), "ripeti", 0, 0) or 0) or None
         vals = (titolo[:80], (d.get("icona") or "📌")[:8], (d.get("persona") or "").strip() or None, giorno, avvisi, ripeti, (d.get("nota") or "").strip() or None)
+        km = int(numero(d.get("km"), "km", None, 1) or 0) or None
         if sid:
-            db.x("UPDATE scadenze SET titolo=?, icona=?, persona=?, data=?, avvisi=?, ripeti_mesi=?, nota=? WHERE id=?", (*vals, sid))
+            db.x("UPDATE scadenze SET titolo=?, icona=?, persona=?, data=?, avvisi=?, ripeti_mesi=?, nota=?, km=? WHERE id=?", (*vals, km, sid))
         else:
-            db.x("INSERT INTO scadenze(titolo, icona, persona, data, avvisi, ripeti_mesi, nota) VALUES (?,?,?,?,?,?,?)", vals)
+            db.x("INSERT INTO scadenze(titolo, icona, persona, data, avvisi, ripeti_mesi, nota, km) VALUES (?,?,?,?,?,?,?,?)", (*vals, km))
             await fam.evento_calendario(f"{vals[1]} {titolo}" + (f" – {vals[2]}" if vals[2] else ""), giorno)
         return web.json_response(db.scadenze())
 
@@ -704,6 +838,18 @@ button{{margin-top:24px;padding:12px 18px;border-radius:12px;border:0;background
     r.add_delete("/api/turni/{id:\\d+}", elimina_turno)
     r.add_get("/api/pagamenti", pagamenti)
     r.add_get("/riepilogo", riepilogo_stampa)
+    r.add_get("/api/crescita", crescita)
+    r.add_put("/api/crescita/{nome}", salva_bimbo)
+    r.add_post("/api/misure", aggiungi_misura)
+    r.add_delete("/api/misure/{id:\\d+}", elimina_misura)
+    r.add_get("/api/compleanni", compleanni)
+    r.add_post("/api/compleanni", salva_compleanno)
+    r.add_put("/api/compleanni/{id:\\d+}", salva_compleanno)
+    r.add_delete("/api/compleanni/{id:\\d+}", elimina_compleanno)
+    r.add_get("/api/attivita", attivita)
+    r.add_post("/api/attivita", salva_attivita)
+    r.add_put("/api/attivita/{id:\\d+}", salva_attivita)
+    r.add_delete("/api/attivita/{id:\\d+}", elimina_attivita)
     r.add_get("/api/pediatra", pediatra)
     r.add_post("/api/pediatra", salva_appuntamento)
     r.add_put("/api/pediatra/{id:\\d+}", salva_appuntamento)

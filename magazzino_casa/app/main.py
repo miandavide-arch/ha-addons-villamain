@@ -19,10 +19,11 @@ from errori import ApiError, estrai_json
 import estratti
 from conti import Conti
 from salute import Salute
-from casa import Casa
+from casa import Casa, Impianto
+from beni import Beni
 from ha import HAClient
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 DATA_DIR = Path(os.environ.get("MAG_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 FOTO_DIR = DATA_DIR / "foto"
@@ -59,6 +60,13 @@ OPZIONI_DEFAULT = {
     "sensore_batteria": "",
     "soglia_surplus_w": 1500,
     "soglia_batteria": 90,
+    "fv_confronto": "",
+    "soglia_rendimento_fv": 70,
+    "batteria_minima_giorno": 30,
+    "sensore_pozzo_energia": "",
+    "sensore_pozzo_accensioni_ora": "",
+    "soglia_accensioni_ora": 15,
+    "pozzo_notte_kwh": 0.05,
 }
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -160,6 +168,8 @@ class Magazzino:
         self.conti = Conti(self)
         self.salute = Salute(self, DATA_DIR / "foglietti")
         self.casa = Casa(self)
+        self.impianto = Impianto(self)
+        self.beni = Beni(self, DATA_DIR / "garanzie")
 
     @staticmethod
     def _leggi_opzioni():
@@ -178,6 +188,7 @@ class Magazzino:
         self.ha.on_event("mobile_app_notification_action", self.on_azione_notifica)
         self.ha.on_event("imap_content", self.on_imap)
         self.ha.on_event("casa_spesa", self.conti.on_spesa_evento)
+        self.ha.on_event("famiglia_bambino", self.on_bambino_famiglia)
         self.ha.on_todo = self.on_todo
         await self.ha.start()
         self.http = ClientSession(headers={"User-Agent": f"MagazzinoCasa/{VERSION} (Home Assistant app)"},
@@ -387,6 +398,22 @@ class Magazzino:
                 await self.notifica(f"⏭ {r['nome']}", "Te lo ricordo domani.", tag=f"mag_p_{rid}", gruppo="promemoria")
             self.cambiato()
 
+    async def on_bambino_famiglia(self, data):
+        """L'app Famiglia manda data di nascita e ultimo peso: li tengo allineati in Salute."""
+        nome = (data or {}).get("nome")
+        if not nome:
+            return
+        b = self.db.one("SELECT * FROM bambini WHERE nome = ?", (nome,))
+        if not b:
+            self.db.x("INSERT INTO bambini(nome) VALUES (?)", (nome,))
+            b = self.db.one("SELECT * FROM bambini WHERE nome = ?", (nome,))
+        nascita = data.get("nascita") or b["nascita"]
+        peso, peso_data = b["peso"], b["peso_data"]
+        if data.get("peso") and (not peso_data or (data.get("peso_data") or "") >= peso_data):
+            peso, peso_data = data["peso"], data.get("peso_data")
+        self.db.x("UPDATE bambini SET nascita = ?, peso = ?, peso_data = ? WHERE id = ?", (nascita, peso, peso_data, b["id"]))
+        log.info("Dati di %s aggiornati da Famiglia", nome)
+
     # --- terapie -------------------------------------------------------
     async def avvisa_dose(self, d, tipo):
         chi = "" if d["persona"] == "Adulto" else f"{d['persona']}: "
@@ -490,6 +517,16 @@ class Magazzino:
                     await self.conti.controlla_budget()
                     await self.conti.resoconto_mensile()
                 await self.casa.controlla_surplus()
+                await self.impianto.campiona()
+                if ora_passata("21:00", adesso) and not self.db.avviso_inviato(f"impianto_sera:{giorno}"):
+                    self.db.segna_avviso(f"impianto_sera:{giorno}")
+                    await self.impianto.controllo_serale()
+                if ora_passata("05:05", adesso) and not self.db.avviso_inviato(f"impianto_notte:{giorno}"):
+                    self.db.segna_avviso(f"impianto_notte:{giorno}")
+                    await self.impianto.controllo_notte()
+                if ora_passata(self.opt["ora_avvisi"], adesso) and not self.db.avviso_inviato(f"garanzie:{giorno}"):
+                    self.db.segna_avviso(f"garanzie:{giorno}")
+                    await self.beni.avvisi()
                 if adesso.weekday() == 6 and ora_passata(self.opt["ora_menu_settimana"], adesso) and not self.db.avviso_inviato(f"menu:{giorno}"):
                     self.db.segna_avviso(f"menu:{giorno}")
                     await self.casa.notifica_menu()
@@ -890,6 +927,7 @@ def crea_app():
             "buoni_prezzi": [p for p in r["prodotti"] if p["buon_prezzo"]][:5],
             "ricette": ricette, "totale_prodotti": len(r["prodotti"]), "farmaci_scaduti": sum(1 for f in mag.salute.farmaci() if f["scaduto"] and f["giacenza"] > 0),
             "dosi_oggi": [d for d in mag.salute.terapie.oggi() if d["stato"] == "attesa"][:3],
+            "garanzie_in_scadenza": sum(1 for g in mag.beni.garanzie() if not g["archiviata"] and 0 <= g["giorni"] <= 60),
             "menu_oggi": next((c for c in (mag.casa.menu() or {}).get("cene", []) if c.get("data") == date.today().isoformat()), None),
         })
 
@@ -1498,11 +1536,48 @@ def crea_app():
         mag.cambiato()
         return web.json_response({"terapie": mag.salute.terapie.elenco()})
 
+    # --- garanzie e patrimonio ---
+    async def garanzie(request):
+        return web.json_response(mag.beni.garanzie())
+
+    async def salva_garanzia(request):
+        gid = int(request.match_info.get("id", 0)) or None
+        d = await corpo(request)
+        gid = mag.beni.salva_garanzia(gid, d)
+        for campo in ("scontrino", "manuale"):
+            if d.get(f"{campo}_dati"):
+                mag.beni.allega(gid, campo, d[f"{campo}_dati"])
+        return web.json_response(mag.beni.garanzie())
+
+    async def elimina_garanzia(request):
+        mag.beni.elimina_garanzia(int(request.match_info["id"]))
+        return web.json_response(mag.beni.garanzie())
+
+    async def file_garanzia(request):
+        f = mag.beni.file(request.match_info["nome"])
+        if not f:
+            raise web.HTTPNotFound()
+        return web.FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
+
+    async def patrimonio(request):
+        return web.json_response(mag.beni.patrimonio())
+
+    async def salva_debito(request):
+        mag.beni.salva_debito(int(request.match_info.get("id", 0)) or None, await corpo(request))
+        return web.json_response(mag.beni.patrimonio())
+
+    async def elimina_debito(request):
+        db.x("DELETE FROM debiti WHERE id = ?", (int(request.match_info["id"]),))
+        return web.json_response(mag.beni.patrimonio())
+
+    async def impianto(request):
+        return web.json_response(await mag.impianto.riepilogo())
+
     async def salute_diario_elimina(request):
         db.x("DELETE FROM diario_salute WHERE id = ?", (int(request.match_info["id"]),))
         return web.json_response({"ok": True})
 
-    app = web.Application(middlewares=[sicurezza], client_max_size=16 * 1024 * 1024)
+    app = web.Application(middlewares=[sicurezza], client_max_size=32 * 1024 * 1024)
     app["mag"] = mag
     app.on_startup.append(mag.avvia)
     app.on_cleanup.append(mag.ferma)
@@ -1578,6 +1653,16 @@ def crea_app():
     r.add_post("/api/menu/spesa", menu_spesa)
     r.add_get("/api/spese/previsione", previsione)
     r.add_get("/api/giornata", giornata)
+    r.add_get("/api/garanzie", garanzie)
+    r.add_post("/api/garanzie", salva_garanzia)
+    r.add_put("/api/garanzie/{id:\\d+}", salva_garanzia)
+    r.add_delete("/api/garanzie/{id:\\d+}", elimina_garanzia)
+    r.add_get("/garanzie/{nome}", file_garanzia)
+    r.add_get("/api/patrimonio", patrimonio)
+    r.add_post("/api/debiti", salva_debito)
+    r.add_put("/api/debiti/{id:\\d+}", salva_debito)
+    r.add_delete("/api/debiti/{id:\\d+}", elimina_debito)
+    r.add_get("/api/impianto", impianto)
     r.add_post("/api/salute/terapie", terapie_crea)
     r.add_post("/api/salute/terapie/{id:\\d+}/interrompi", terapie_interrompi)
     r.add_delete("/api/salute/terapie/{id:\\d+}", terapie_elimina)

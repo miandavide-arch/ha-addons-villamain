@@ -1,5 +1,5 @@
 name: Famiglia
-version: "1.1.0"
+version: "1.2.0"
 slug: famiglia
 description: Menu dell'asilo (anche con Alexa), ore e pagamenti delle babysitter, scadenze di famiglia
 url: https://github.com/miandavide-arch/ha-addons-villamain
@@ -26,6 +26,7 @@ options:
   ora_sera: "19:30"
   calendario: ""
   ai_task_entity: ""
+  sensore_km: ""
 schema:
   notify_service: str
   bambini: str?
@@ -34,3 +35,4 @@ schema:
   ora_sera: match(^([01]\d|2[0-3]):[0-5]\d$)
   calendario: str?
   ai_task_entity: str?
+  sensore_km: str?

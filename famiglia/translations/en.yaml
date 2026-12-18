@@ -20,3 +20,6 @@ configuration:
   ai_task_entity:
     name: Assistente AI
     description: Per leggere il menu dal PDF. Vuoto = quello predefinito di Home Assistant
+  sensore_km:
+    name: Sensore contachilometri dell'auto
+    description: Per avvisare dei tagliandi a km (es. sensor.auto_contachilometri)

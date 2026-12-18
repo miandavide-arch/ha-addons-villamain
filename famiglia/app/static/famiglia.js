@@ -77,6 +77,13 @@ async function vistaOggi() {
       ${htmlMenu(d.oggi, 'Oggi')}${avvisi(d.oggi.avvisi)}
     </div>
     <div class="card domani"><div class="quando">Domani</div><p>${esc(d.domani.stato === 'aperto' ? d.domani.piatti.join(' · ') : d.domani.frase)}</p>${avvisi(d.domani.avvisi)}</div>
+    ${d.attivita_oggi.length || d.attivita_domani.length ? `<div class="sezione"><h2>Attività</h2><button class="link" data-vai-att>Tutte ›</button></div>
+      <div class="card" style="padding:6px 14px"><table class="tabella">
+        ${d.attivita_oggi.map((a) => `<tr><td>Oggi ${a.ora_inizio || ''}</td><td>${esc(a.titolo)}${a.bambini ? ` · ${esc(a.bambini)}` : ''}${a.porta || a.ritira ? `<div class="nota" style="margin:0">${a.porta ? `porta ${esc(a.porta)}` : ''}${a.porta && a.ritira ? ' · ' : ''}${a.ritira ? `ritira ${esc(a.ritira)}` : ''}</div>` : ''}</td></tr>`).join('')}
+        ${d.attivita_domani.map((a) => `<tr><td>Domani ${a.ora_inizio || ''}</td><td>${esc(a.titolo)}${a.bambini ? ` · ${esc(a.bambini)}` : ''}</td></tr>`).join('')}
+      </table></div>` : ''}
+    ${d.compleanni.length ? `<div class="sezione"><h2>Compleanni</h2><button class="link" data-vai-comp>Tutti ›</button></div>
+      <div class="chips">${d.compleanni.map((c) => `<span class="chip ${c.giorni === 0 ? 'salvia' : 'miele'}">🎂 ${esc(c.nome)} ${c.giorni === 0 ? 'oggi' : c.giorni === 1 ? 'domani' : `tra ${c.giorni} gg`}${c.anni ? ` · ${c.anni} anni` : ''}</span>`).join('')}</div>` : ''}
     <div class="alexa-nota"><span>🗣️</span><span>Chiedi ad Alexa: <b>«cosa mangiano oggi all'asilo?»</b> oppure <b>«… domani?»</b></span></div>
 
     <div class="sezione"><h2>Babysitter</h2><button class="link" data-vai="babysitter">Calendario ›</button></div>
@@ -96,6 +103,8 @@ async function vistaOggi() {
   legaBabysitterCard(d.babysitter);
   $$('[data-vai]').forEach((b) => b.addEventListener('click', () => vai(b.dataset.vai)));
   $$('[data-vai-asilo]').forEach((b) => b.addEventListener('click', () => vai('asilo')));
+  $$('[data-vai-att]').forEach((b) => b.addEventListener('click', () => { S.bimbiTab = 'attivita'; vai('pediatra'); }));
+  $$('[data-vai-comp]').forEach((b) => b.addEventListener('click', () => { S.scadTab = 'compleanni'; vai('scadenze'); }));
   $$('[data-scad]').forEach((c) => c.addEventListener('click', () => formScadenza(d.scadenze.find((s) => s.id === Number(c.dataset.scad)))));
 }
 
@@ -379,27 +388,29 @@ async function importaMenuPdf() {
 
 /* ================= SCADENZE ================= */
 const PRESET = [['🪪', "Carta d'identità", 120], ['🛂', 'Passaporto', 120], ['🚘', 'Patente', 120], ['💳', 'Tessera sanitaria', 72],
-  ['💉', 'Vaccino', 0], ['🩺', 'Visita pediatra', 6], ['🦷', 'Dentista', 6], ['🔧', 'Tagliando auto', 12], ['🛠️', 'Revisione auto', 24],
-  ['🧾', 'Bollo auto', 12], ['🛡️', 'Assicurazione auto', 12], ['🔥', 'Manutenzione caldaia', 12], ['🧯', 'Estintore', 6]];
+  ['💉', 'Vaccino', 0], ['🩺', 'Visita pediatra', 6], ['🦷', 'Dentista', 6], ['🔧', 'Tagliando auto', 24], ['🛠️', 'Revisione auto', 24],
+  ['🧾', 'Bollo auto', 12], ['🛡️', 'Assicurazione auto', 12], ['❄️', 'Gomme invernali (15 nov)', 12], ['☀️', 'Gomme estive (15 apr)', 12], ['🔥', 'Manutenzione caldaia', 12], ['🧯', 'Estintore', 6]];
 function rigaScadenza(s) {
   const cls = s.giorni <= 7 ? 'urgente' : s.giorni <= 30 ? 'vicina' : '';
   return `<div class="card scad ${cls}" data-scad="${s.id}"><div class="ico">${s.icona}</div>
-    <div class="info"><div style="font-weight:700">${esc(s.titolo)}</div><div class="nota" style="margin:0">${s.persona ? `${esc(s.persona)} · ` : ''}${dataIt(s.data, { day: 'numeric', month: 'long', year: 'numeric' })}${s.ripeti_mesi ? ` · ogni ${s.ripeti_mesi} mesi` : ''}</div></div>
+    <div class="info"><div style="font-weight:700">${esc(s.titolo)}</div><div class="nota" style="margin:0">${s.persona ? `${esc(s.persona)} · ` : ''}${dataIt(s.data, { day: 'numeric', month: 'long', year: 'numeric' })}${s.ripeti_mesi ? ` · ogni ${s.ripeti_mesi} mesi` : ''}${s.km ? ` · o a ${Number(s.km).toLocaleString('it-IT')} km` : ''}</div></div>
     <div class="giorni">${s.giorni < 0 ? '!' : s.giorni}<small>${s.giorni < 0 ? 'scaduta' : s.giorni === 1 ? 'giorno' : 'giorni'}</small></div></div>`;
 }
 async function vistaScadenze() {
+  if (S.scadTab === 'compleanni') return vistaCompleanni();
   intestazione({ titolo: 'Scadenze', sopra: 'Documenti, salute, auto e casa' });
   let xs;
   try { xs = await api('scadenze'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
   badge('#badge-scad', xs.filter((s) => s.giorni <= 7).length);
   const blocco = (t, l) => l.length ? `<div class="sezione"><h2>${t}</h2></div><div class="lista">${l.map(rigaScadenza).join('')}</div>` : '';
-  $('#main').innerHTML = `<div class="dentro">
+  $('#main').innerHTML = `<div class="dentro">${schedeScad()}
     <div class="preset">${PRESET.map(([i, t], k) => `<button data-p="${k}">${i} ${t}</button>`).join('')}</div>
     ${blocco('Entro un mese', xs.filter((s) => s.giorni <= 30))}
     ${blocco('Più avanti', xs.filter((s) => s.giorni > 30))}
     ${xs.length ? '' : '<div class="vuoto"><div class="grande">🗓️</div>Nessuna scadenza.<br>Tocca un suggerimento qui sopra per iniziare.</div>'}
     <p class="nota" style="text-align:center;margin-top:16px">Ti avviso alle ${esc(S.stato.ora_avvisi)}, di default 30, 7 e 1 giorno prima.</p>
     <button class="fab" id="sc-nuova">＋ Scadenza</button></div>`;
+  legaSchedeScad();
   $$('[data-p]').forEach((b) => b.addEventListener('click', () => { const [icona, titolo, mesi] = PRESET[Number(b.dataset.p)]; formScadenza(null, { icona, titolo, ripeti_mesi: mesi || '' }); }));
   $$('[data-scad]').forEach((c) => c.addEventListener('click', () => formScadenza(xs.find((s) => s.id === Number(c.dataset.scad)))));
   $('#sc-nuova').addEventListener('click', () => formScadenza(null));
@@ -415,6 +426,7 @@ function formScadenza(s, preset = {}) {
     <div class="riga"><div><label>Scade il</label><input id="sc-d" type="date" value="${esc(v.data)}"></div>
       <div><label>Si ripete ogni (mesi)</label><input id="sc-r" type="number" inputmode="numeric" min="0" value="${v.ripeti_mesi ?? ''}" placeholder="no"></div></div>
     <label>Avvisami giorni prima</label><input id="sc-a" value="${esc(v.avvisi)}">
+    ${/auto|tagliando|gomme/i.test(v.titolo) || v.km ? `<label>Oppure a quanti km${S.stato.km_auto ? ` (ora ${Number(S.stato.km_auto).toLocaleString('it-IT')})` : ''}</label><input id="sc-km" type="number" inputmode="numeric" min="0" value="${v.km ?? ''}" placeholder="es. ${S.stato.km_auto ? Math.ceil((S.stato.km_auto + 30000) / 1000) * 1000 : 30000}">` : ''}
     <label>Nota</label><input id="sc-n" value="${esc(v.nota || '')}" placeholder="es. prenotare in Comune">
     <div class="azioni">${nuova ? '<button class="btn" data-chiudi>Annulla</button>' : '<button class="btn rosso" id="sc-del">Elimina</button>'}<button class="btn primario" id="sc-ok">Salva</button></div>
     ${!nuova ? `<div class="azioni"><button class="btn largo" id="sc-rinn">✓ Fatto / rinnovato${v.ripeti_mesi ? ` (+${v.ripeti_mesi} mesi)` : ''}</button></div>` : ''}`);
@@ -422,7 +434,7 @@ function formScadenza(s, preset = {}) {
   $('#sc-p').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; persona = persona === b.textContent ? '' : b.textContent;
     $$('#sc-p button').forEach((x) => { const on = x.textContent === persona; x.style.borderColor = on ? 'var(--salvia-scura)' : ''; x.style.background = on ? 'var(--salvia-chiara)' : ''; }); });
   $('#sc-ok').addEventListener('click', async () => {
-    const dati = { titolo: $('#sc-t').value, icona: v.icona, persona, data: $('#sc-d').value, ripeti_mesi: $('#sc-r').value, avvisi: $('#sc-a').value, nota: $('#sc-n').value };
+    const dati = { titolo: $('#sc-t').value, icona: v.icona, persona, data: $('#sc-d').value, ripeti_mesi: $('#sc-r').value, avvisi: $('#sc-a').value, nota: $('#sc-n').value, km: $('#sc-km')?.value || '' };
     try { await api(nuova ? 'scadenze' : `scadenze/${s.id}`, { metodo: nuova ? 'POST' : 'PUT', dati }); toast('Salvato'); foglio.chiudi(); vai(S.vista); } catch (e) { errore(e); }
   });
   if (!nuova) {
@@ -445,8 +457,18 @@ async function riduciFoto(f, lato = 1800) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
   return c.toDataURL('image/jpeg', 0.85);
 }
+function schedeBimbi() {
+  S.bimbiTab = S.bimbiTab || 'pediatra';
+  return `<div class="filtri sotto-schede" id="bimbi-tab">${[['pediatra', '🩺 Pediatra'], ['crescita', '📏 Crescita'], ['attivita', '🧸 Attività']]
+    .map(([k, t]) => `<button data-bt="${k}" class="${S.bimbiTab === k ? 'attivo' : ''}">${t}</button>`).join('')}</div>`;
+}
+function legaSchedeBimbi() {
+  $('#bimbi-tab').addEventListener('click', (e) => { const b = e.target.closest('[data-bt]'); if (!b) return; S.bimbiTab = b.dataset.bt; vistaPediatra(); });
+}
 async function vistaPediatra() {
-  intestazione({ titolo: 'Pediatra', sopra: 'Bilanci di salute, vaccini e visite' });
+  if (S.bimbiTab === 'crescita') return vistaCrescita();
+  if (S.bimbiTab === 'attivita') return vistaAttivita();
+  intestazione({ titolo: 'Bimbi', sopra: 'Bilanci di salute, vaccini e visite' });
   let r;
   try { r = await api('pediatra'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
   S.pediatra = r;
@@ -456,7 +478,7 @@ async function vistaPediatra() {
       <div class="info"><div style="font-weight:700">${esc(a.titolo)}</div>
         <div class="nota" style="margin:0">${dataIt(a.data, { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}${a.ora ? ` · ${a.ora}` : ''}${a.luogo ? ` · ${esc(a.luogo)}` : ''}</div></div>
       <div class="giorni">${a.fatto ? '✓' : a.giorni < 0 ? '!' : a.giorni === 0 ? '•' : a.giorni}<small>${a.fatto ? 'fatto' : a.giorni < 0 ? 'da segnare' : a.giorni === 0 ? 'oggi' : a.giorni === 1 ? 'giorno' : 'giorni'}</small></div></div>`;
-  $('#main').innerHTML = `<div class="dentro">${bimbiNomi.map((b) => {
+  $('#main').innerHTML = `<div class="dentro">${schedeBimbi()}${bimbiNomi.map((b) => {
     const xs = r.appuntamenti.filter((a) => a.bambino === b);
     const prossimi = xs.filter((a) => !a.fatto), fatti = xs.filter((a) => a.fatto);
     const foto = r.libretto.filter((l) => l.bambino === b);
@@ -467,6 +489,7 @@ async function vistaPediatra() {
         <button class="foto-lib aggiungi" data-carica="${esc(b)}">📷<span>Libretto</span></button></div>`;
   }).join('') || '<div class="vuoto">Indica i bambini nelle opzioni dell\'app.</div>'}
   <p class="nota" style="text-align:center;margin-top:16px">Le date le prendi dal libretto o dal pediatra. Ti avviso una settimana prima, la sera prima e la mattina.</p></div>`;
+  legaSchedeBimbi();
   $$('[data-nuovo]').forEach((b) => b.addEventListener('click', () => formAppuntamento(null, b.dataset.nuovo)));
   $$('[data-app]').forEach((c) => c.addEventListener('click', () => formAppuntamento(r.appuntamenti.find((a) => a.id === Number(c.dataset.app)))));
   $$('[data-carica]').forEach((b) => b.addEventListener('click', () => {
@@ -499,6 +522,167 @@ function formAppuntamento(a, bambino) {
     try { await api(nuovo ? 'pediatra' : `pediatra/${a.id}`, { metodo: nuovo ? 'POST' : 'PUT', dati }); toast('Salvato'); foglio.chiudi(); vistaPediatra(); } catch (e) { errore(e); }
   });
   if (!nuovo) $('#ap-del').addEventListener('click', async () => { if (!confirm('Eliminare?')) return; try { await api(`pediatra/${a.id}`, { metodo: 'DELETE' }); foglio.chiudi(); vistaPediatra(); } catch (e) { errore(e); } });
+}
+
+/* ================= schede scadenze / compleanni ================= */
+function schedeScad() {
+  return `<div class="filtri sotto-schede" id="scad-tab">${[['scadenze', '🗓️ Scadenze'], ['compleanni', '🎂 Compleanni']]
+    .map(([k, t]) => `<button data-st="${k}" class="${(S.scadTab || 'scadenze') === k ? 'attivo' : ''}">${t}</button>`).join('')}</div>`;
+}
+function legaSchedeScad() {
+  $('#scad-tab').addEventListener('click', (e) => { const b = e.target.closest('[data-st]'); if (!b) return; S.scadTab = b.dataset.st; vistaScadenze(); });
+}
+
+/* ================= compleanni ================= */
+async function vistaCompleanni() {
+  intestazione({ titolo: 'Compleanni', sopra: 'Auguri e idee regalo' });
+  let xs;
+  try { xs = await api('compleanni'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
+  $('#main').innerHTML = `<div class="dentro">${schedeScad()}
+    <div class="lista">${xs.length ? xs.map((c) => `<div class="card scad ${c.giorni <= 7 ? 'urgente' : c.giorni <= 30 ? 'vicina' : ''}" data-comp="${c.id}">
+      <div class="ico">${c.giorni === 0 ? '🎉' : '🎂'}</div>
+      <div class="info"><div style="font-weight:700">${esc(c.nome)}${c.anni ? ` <span class="nota">· ${c.anni} anni</span>` : ''}</div>
+        <div class="nota" style="margin:0">${dataIt(c.prossimo, { weekday: 'short', day: 'numeric', month: 'long' })}${c.relazione ? ` · ${esc(c.relazione)}` : ''}</div>
+        ${c.idee ? `<div class="nota" style="margin:2px 0 0">🎁 ${esc(c.idee)}</div>` : ''}</div>
+      <div class="giorni">${c.giorni === 0 ? '•' : c.giorni}<small>${c.giorni === 0 ? 'oggi' : c.giorni === 1 ? 'giorno' : 'giorni'}</small></div></div>`).join('')
+      : '<div class="vuoto"><div class="grande">🎂</div>Nessun compleanno.<br>Aggiungi parenti e amici: ti avviso una settimana prima e il giorno stesso.</div>'}</div>
+    <button class="fab" id="cp-nuovo">＋ Compleanno</button></div>`;
+  legaSchedeScad();
+  $('#cp-nuovo').addEventListener('click', () => formCompleanno(null));
+  $$('[data-comp]').forEach((c) => c.addEventListener('click', () => formCompleanno(xs.find((x) => x.id === Number(c.dataset.comp)))));
+}
+function formCompleanno(c) {
+  const nuovo = !c;
+  const data = c ? `${c.anno || 2000}-${String(c.mese).padStart(2, '0')}-${String(c.giorno).padStart(2, '0')}` : '';
+  foglio.apri(`<h2>${nuovo ? 'Nuovo compleanno' : esc(c.nome)}</h2>
+    <label>Nome</label><input id="cp-n" value="${esc(c?.nome || '')}" placeholder="es. nonna Maria">
+    <div class="riga"><div><label>Data di nascita</label><input id="cp-d" type="date" value="${data}"></div>
+      <div><label>Chi è</label><input id="cp-r" value="${esc(c?.relazione || '')}" placeholder="es. zia, amico"></div></div>
+    <label class="interruttore"><span>Conosco l'anno (per contare gli anni)</span><input type="checkbox" id="cp-a" ${!c || c.anno ? 'checked' : ''}></label>
+    <label>Idee regalo</label><textarea id="cp-i" rows="2" placeholder="segnale quando ti vengono in mente">${esc(c?.idee || '')}</textarea>
+    <div class="azioni">${nuovo ? '<button class="btn" data-chiudi>Annulla</button>' : '<button class="btn rosso" id="cp-del">Elimina</button>'}<button class="btn primario" id="cp-ok">Salva</button></div>`);
+  $('#cp-ok').addEventListener('click', async () => {
+    const dati = { nome: $('#cp-n').value, data: $('#cp-d').value, relazione: $('#cp-r').value, idee: $('#cp-i').value, anno_noto: $('#cp-a').checked };
+    try { await api(nuovo ? 'compleanni' : `compleanni/${c.id}`, { metodo: nuovo ? 'POST' : 'PUT', dati }); toast('Salvato'); foglio.chiudi(); vistaCompleanni(); } catch (e) { errore(e); }
+  });
+  if (!nuovo) $('#cp-del').addEventListener('click', async () => { if (!confirm(`Eliminare ${c.nome}?`)) return; try { await api(`compleanni/${c.id}`, { metodo: 'DELETE' }); foglio.chiudi(); vistaCompleanni(); } catch (e) { errore(e); } });
+}
+
+/* ================= crescita ================= */
+function graficoCrescita(b, campo, unita) {
+  const curve = b.curve?.[campo];
+  const punti = b.misure.filter((m) => m[campo] != null && m.mesi != null);
+  if (!curve) return '<p class="nota">Indica data di nascita e sesso per confrontare con le curve OMS.</p>';
+  const ultimoMese = Math.max(12, ...punti.map((p) => p.mesi), b.eta_mesi || 0);
+  const fine = Math.min(60, Math.ceil((ultimoMese + 6) / 6) * 6);
+  const W = 340, H = 190, pad = 26;
+  const vals = [...curve.p3.slice(0, fine + 1), ...curve.p97.slice(0, fine + 1), ...punti.map((p) => p[campo])];
+  const min = Math.floor(Math.min(...vals)), max = Math.ceil(Math.max(...vals));
+  const x = (m) => pad + (m / fine) * (W - pad - 6), y = (v) => H - 18 - ((v - min) / (max - min || 1)) * (H - 30);
+  const linea = (arr) => arr.slice(0, fine + 1).map((v, m) => `${m ? 'L' : 'M'}${x(m).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const fascia = `${linea(curve.p3)} ${curve.p97.slice(0, fine + 1).map((v, m) => [m, v]).reverse().map(([m, v]) => `L${x(m).toFixed(1)},${y(v).toFixed(1)}`).join(' ')} Z`;
+  const tacche = [];
+  for (let m = 0; m <= fine; m += fine > 24 ? 12 : 6) tacche.push(`<text x="${x(m)}" y="${H - 4}" text-anchor="middle">${m < 24 ? `${m}m` : `${m / 12}a`}</text>`);
+  return `<svg class="crescita" viewBox="0 0 ${W} ${H}">
+    <path d="${fascia}" fill="var(--salvia)" opacity=".12"/>
+    <path d="${linea(curve.p15)}" fill="none" stroke="var(--salvia)" stroke-opacity=".45" stroke-dasharray="3 3"/>
+    <path d="${linea(curve.p85)}" fill="none" stroke="var(--salvia)" stroke-opacity=".45" stroke-dasharray="3 3"/>
+    <path d="${linea(curve.p50)}" fill="none" stroke="var(--salvia-scura)" stroke-opacity=".6"/>
+    ${punti.length > 1 ? `<path d="${punti.map((p, i) => `${i ? 'L' : 'M'}${x(p.mesi).toFixed(1)},${y(p[campo]).toFixed(1)}`).join(' ')}" fill="none" stroke="var(--terracotta)" stroke-width="2"/>` : ''}
+    ${punti.map((p) => `<circle cx="${x(p.mesi)}" cy="${y(p[campo])}" r="3.5" fill="var(--terracotta)"/>`).join('')}
+    ${tacche.join('')}<text x="2" y="12">${unita}</text>
+  </svg>`;
+}
+async function vistaCrescita() {
+  intestazione({ titolo: 'Bimbi', sopra: 'Peso e altezza sulle curve OMS' });
+  let r;
+  try { r = await api('crescita'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
+  const eta = (m) => (m == null ? '' : m < 24 ? `${Math.floor(m)} mesi` : `${Math.floor(m / 12)} anni${Math.floor(m % 12) ? ` e ${Math.floor(m % 12)} mesi` : ''}`);
+  $('#main').innerHTML = `<div class="dentro">${schedeBimbi()}${r.bimbi.map((b) => `
+    <div class="card crescita-card">
+      <div class="testa-c"><div><h3>${b.sesso === 'f' ? '👧' : b.sesso === 'm' ? '👦' : '🧒'} ${esc(b.nome)}</h3>
+        <div class="nota" style="margin:0">${b.nascita ? eta(b.eta_mesi) : 'data di nascita da indicare'}</div></div>
+        <button class="link" data-profilo="${esc(b.nome)}">Profilo</button></div>
+      <div class="numeri">
+        <div><small>Peso</small><b>${b.peso ? `${String(b.peso.peso).replace('.', ',')} kg` : '—'}</b>${b.peso?.perc_peso != null ? `<span>${b.peso.perc_peso}º percentile</span>` : ''}${b.peso ? `<span>al ${dataIt(b.peso.data)}</span>` : ''}</div>
+        <div><small>Altezza</small><b>${b.altezza ? `${String(b.altezza.altezza).replace('.', ',')} cm` : '—'}</b>${b.altezza?.perc_altezza != null ? `<span>${b.altezza.perc_altezza}º percentile</span>` : ''}${b.altezza ? `<span>al ${dataIt(b.altezza.data)}</span>` : ''}</div>
+      </div>
+      <details open><summary>Peso</summary>${graficoCrescita(b, 'peso', 'kg')}</details>
+      <details><summary>Altezza</summary>${graficoCrescita(b, 'altezza', 'cm')}</details>
+      ${b.misure.length ? `<details><summary>Tutte le misure (${b.misure.length})</summary><table class="tabella">${b.misure.slice().reverse().map((m) => `<tr><td>${dataIt(m.data)}</td><td>${m.peso ? `${String(m.peso).replace('.', ',')} kg` : ''}</td><td>${m.altezza ? `${String(m.altezza).replace('.', ',')} cm` : ''}</td><td><button class="link" data-delm="${m.id}">×</button></td></tr>`).join('')}</table></details>` : ''}
+      <div class="azioni"><button class="btn primario largo" data-misura="${esc(b.nome)}">＋ Nuova misura</button></div>
+    </div>`).join('') || '<div class="vuoto">Indica i bambini nelle opzioni dell\'app.</div>'}
+    <p class="nota" style="text-align:center">Curve OMS 0–5 anni: fascia tra 3º e 97º percentile, linea centrale = 50º. Indicazione orientativa: per dubbi sulla crescita senti il pediatra. Il peso più recente passa anche alla sezione Salute di Magazzino.</p></div>`;
+  legaSchedeBimbi();
+  $$('[data-misura]').forEach((b) => b.addEventListener('click', () => {
+    foglio.apri(`<h2>Misura di ${esc(b.dataset.misura)}</h2>
+      <div class="riga"><div><label>Peso (kg)</label><input id="ms-p" type="number" inputmode="decimal" step="0.01"></div><div><label>Altezza (cm)</label><input id="ms-a" type="number" inputmode="decimal" step="0.1"></div></div>
+      <label>Data</label><input id="ms-d" type="date" value="${oggiISO()}">
+      <div class="azioni"><button class="btn" data-chiudi>Annulla</button><button class="btn primario" id="ms-ok">Salva</button></div>`);
+    $('#ms-ok').addEventListener('click', async () => {
+      try { await api('misure', { metodo: 'POST', dati: { bambino: b.dataset.misura, peso: $('#ms-p').value, altezza: $('#ms-a').value, data: $('#ms-d').value } }); foglio.chiudi(); toast('Salvato'); vistaCrescita(); } catch (e) { errore(e); }
+    });
+  }));
+  $$('[data-delm]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Eliminare la misura?')) return; try { await api(`misure/${b.dataset.delm}`, { metodo: 'DELETE' }); vistaCrescita(); } catch (e) { errore(e); } }));
+  $$('[data-profilo]').forEach((b) => b.addEventListener('click', () => {
+    const x = r.bimbi.find((y) => y.nome === b.dataset.profilo);
+    foglio.apri(`<h2>${esc(x.nome)}</h2>
+      <label>Data di nascita</label><input id="pf-n" type="date" value="${esc(x.nascita || '')}">
+      <label>Curve</label><div class="preset" id="pf-s"><button type="button" data-s="f" class="${x.sesso === 'f' ? 'scelta' : ''}">👧 Femmina</button><button type="button" data-s="m" class="${x.sesso === 'm' ? 'scelta' : ''}">👦 Maschio</button></div>
+      <div class="azioni"><button class="btn" data-chiudi>Annulla</button><button class="btn primario" id="pf-ok">Salva</button></div>`);
+    let sesso = x.sesso;
+    $('#pf-s').addEventListener('click', (e) => { const t = e.target.closest('[data-s]'); if (!t) return; sesso = t.dataset.s; $$('#pf-s button').forEach((y) => y.classList.toggle('scelta', y === t)); });
+    $('#pf-ok').addEventListener('click', async () => { try { await api(`crescita/${encodeURIComponent(x.nome)}`, { metodo: 'PUT', dati: { nascita: $('#pf-n').value, sesso } }); foglio.chiudi(); vistaCrescita(); } catch (e) { errore(e); } });
+  }));
+}
+
+/* ================= attività ================= */
+const GG = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'];
+async function vistaAttivita() {
+  intestazione({ titolo: 'Bimbi', sopra: 'Corsi, feste, uscite e chi accompagna' });
+  let r;
+  try { r = await api('attivita'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
+  const settimana = Object.entries(r.settimana);
+  $('#main').innerHTML = `<div class="dentro">${schedeBimbi()}
+    <div class="sezione"><h2>Prossimi 7 giorni</h2></div>
+    <div class="card" style="padding:6px 14px"><table class="tabella">${settimana.map(([g, xs]) => `<tr><td style="white-space:nowrap">${g === oggiISO() ? '<b>Oggi</b>' : dataIt(g, { weekday: 'short', day: 'numeric' })}</td><td>${xs.length ? xs.map((a) => `<div>${a.ora_inizio ? `<b>${a.ora_inizio}</b> ` : ''}${esc(a.titolo)}${a.bambini ? ` · ${esc(a.bambini)}` : ''}${a.porta || a.ritira ? `<span class="nota"> · ${a.porta ? `porta ${esc(a.porta)}` : ''}${a.porta && a.ritira ? ', ' : ''}${a.ritira ? `ritira ${esc(a.ritira)}` : ''}</span>` : ''}</div>`).join('') : '<span class="nota">—</span>'}</td></tr>`).join('')}</table></div>
+    <div class="sezione"><h2>Tutte</h2></div>
+    <div class="lista">${r.attivita.map((a) => `<div class="card scad" data-att="${a.id}"><div class="ico">${a.ricorrente ? '🔁' : '📅'}</div>
+      <div class="info"><div style="font-weight:700">${esc(a.titolo)}</div><div class="nota" style="margin:0">${a.ricorrente ? a.giorni_lista.map((g) => GG[g]).join(', ') : dataIt(a.data)}${a.ora_inizio ? ` · ${a.ora_inizio}${a.ora_fine ? `–${a.ora_fine}` : ''}` : ''}${a.luogo ? ` · ${esc(a.luogo)}` : ''}${a.bambini ? ` · ${esc(a.bambini)}` : ''}</div></div></div>`).join('') || '<p class="nota">Nessuna attività. Aggiungi corsi, feste o uscite: ti avviso la sera prima.</p>'}</div>
+    <button class="fab" id="at-nuova">＋ Attività</button></div>`;
+  legaSchedeBimbi();
+  $('#at-nuova').addEventListener('click', () => formAttivita(null));
+  $$('[data-att]').forEach((c) => c.addEventListener('click', () => formAttivita(r.attivita.find((a) => a.id === Number(c.dataset.att)))));
+}
+function formAttivita(a) {
+  const nuova = !a;
+  const v = a || { titolo: '', ricorrente: 1, giorni_lista: [], data: '', ora_inizio: '', ora_fine: '', luogo: '', porta: '', ritira: '', bambini: '', nota: '' };
+  const bimbiSel = (v.bambini || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const persone = S.stato.persone;
+  foglio.apri(`<h2>${nuova ? 'Nuova attività' : esc(v.titolo)}</h2>
+    <label>Cosa</label><input id="at-t" value="${esc(v.titolo)}" placeholder="es. Nuoto, festa di Luca">
+    <label>Chi</label><div class="preset" id="at-b">${S.stato.bambini.map((b) => `<button type="button" class="${bimbiSel.includes(b) ? 'scelta' : ''}">${esc(b)}</button>`).join('')}</div>
+    <div class="preset" id="at-tipo"><button type="button" data-r="1" class="${v.ricorrente ? 'scelta' : ''}">🔁 Ogni settimana</button><button type="button" data-r="0" class="${!v.ricorrente ? 'scelta' : ''}">📅 Una volta</button></div>
+    <div id="at-ric" ${v.ricorrente ? '' : 'hidden'}><label>Giorni</label><div class="preset" id="at-g">${GG.map((g, i) => `<button type="button" data-g="${i}" class="${v.giorni_lista.includes(i) ? 'scelta' : ''}">${g}</button>`).join('')}</div>
+      <div class="riga"><div><label>Dal</label><input id="at-dal" type="date" value="${esc(v.dal || '')}"></div><div><label>Al</label><input id="at-al" type="date" value="${esc(v.al || '')}"></div></div></div>
+    <div id="at-una" ${v.ricorrente ? 'hidden' : ''}><label>Data</label><input id="at-d" type="date" value="${esc(v.data || '')}"></div>
+    <div class="riga"><div><label>Dalle</label><input id="at-oi" type="time" value="${esc(v.ora_inizio || '')}"></div><div><label>Alle</label><input id="at-of" type="time" value="${esc(v.ora_fine || '')}"></div></div>
+    <label>Dove</label><input id="at-l" value="${esc(v.luogo || '')}">
+    <div class="riga"><div><label>Porta</label><input id="at-p" list="at-pers" value="${esc(v.porta || '')}"></div><div><label>Ritira</label><input id="at-ri" list="at-pers" value="${esc(v.ritira || '')}"></div></div>
+    <datalist id="at-pers">${[...persone, 'Nonni', 'Babysitter'].map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
+    <label>Nota</label><input id="at-n" value="${esc(v.nota || '')}" placeholder="es. portare costume e cuffia">
+    <div class="azioni">${nuova ? '<button class="btn" data-chiudi>Annulla</button>' : '<button class="btn rosso" id="at-del">Elimina</button>'}<button class="btn primario" id="at-ok">Salva</button></div>`);
+  let ric = !!v.ricorrente;
+  const toggle = (id) => $(id).addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) b.classList.toggle('scelta'); });
+  toggle('#at-b'); toggle('#at-g');
+  $('#at-tipo').addEventListener('click', (e) => { const b = e.target.closest('[data-r]'); if (!b) return; ric = b.dataset.r === '1'; $$('#at-tipo button').forEach((x) => x.classList.toggle('scelta', x === b)); $('#at-ric').hidden = !ric; $('#at-una').hidden = ric; });
+  $('#at-ok').addEventListener('click', async () => {
+    const dati = { titolo: $('#at-t').value, ricorrente: ric, giorni: $$('#at-g .scelta').map((b) => b.dataset.g), data: $('#at-d').value, dal: $('#at-dal').value, al: $('#at-al').value,
+      ora_inizio: $('#at-oi').value, ora_fine: $('#at-of').value, luogo: $('#at-l').value, porta: $('#at-p').value, ritira: $('#at-ri').value, nota: $('#at-n').value,
+      bambini: $$('#at-b .scelta').map((b) => b.textContent) };
+    try { await api(nuova ? 'attivita' : `attivita/${a.id}`, { metodo: nuova ? 'POST' : 'PUT', dati }); toast('Salvato'); foglio.chiudi(); vistaAttivita(); } catch (e) { errore(e); }
+  });
+  if (!nuova) $('#at-del').addEventListener('click', async () => { if (!confirm('Eliminare?')) return; try { await api(`attivita/${a.id}`, { metodo: 'DELETE' }); foglio.chiudi(); vistaAttivita(); } catch (e) { errore(e); } });
 }
 
 /* ================= avvio ================= */

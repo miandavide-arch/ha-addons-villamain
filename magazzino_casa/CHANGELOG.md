@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.0
+- Salute dell'impianto: fotovoltaico confrontato ogni sera con la previsione di Forecast.Solar, batteria che non si carica, pompa del pozzo che lavora di notte o si accende troppo spesso.
+- Garanzie e manuali: oggetti di casa con scontrino e manuale (foto o PDF), avviso 60 giorni prima che scada la garanzia; dallo scontrino si possono aggiungere direttamente.
+- Patrimonio nei Conti: saldi dagli estratti, mutui e prestiti, straordinari dell'anno, andamento mese per mese.
+- Data di nascita e peso dei bimbi arrivano dall'app Famiglia.
+
 ## 2.3.0
 - Terapie: promemoria a orari fissi con «Dato» e «Tra 15 min»; riavviso ogni 15 minuti per 3 volte, poi la dose resta «non confermata». «Dato» scrive nel diario.
 - Scontrino: oltre alla spesa, propone il carico in magazzino riga per riga, con abbinamenti che vengono ricordati.

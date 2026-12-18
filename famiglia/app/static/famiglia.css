@@ -73,3 +73,17 @@ main { padding-bottom: 100px; }
 .foto-lib.aggiungi { display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 22px; color: var(--ink); }
 .foto-lib.aggiungi span { font-size: 11px; font-weight: 700; }
 .interruttore { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; }
+.sotto-schede { margin-bottom: 12px; }
+.crescita-card { padding: 14px 16px; margin-bottom: 14px; }
+.testa-c { display: flex; justify-content: space-between; align-items: flex-start; }
+.testa-c h3 { font-size: 19px; }
+.numeri { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0 6px; }
+.numeri > div { background: var(--bg2); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; }
+.numeri small { color: var(--tenue); font-size: 12px; }
+.numeri b { font-family: var(--serif); font-size: 22px; }
+.numeri span { font-size: 12px; color: var(--tenue); }
+svg.crescita { width: 100%; height: auto; display: block; margin-top: 6px; }
+svg.crescita text { font-size: 9px; fill: var(--tenue); }
+.crescita-card details { margin-top: 8px; border-top: 1px solid var(--linea); padding-top: 8px; }
+.crescita-card summary { cursor: pointer; font-weight: 700; color: var(--salvia-scura); font-size: 14px; }
+.testa-c .link, .crescita-card .link { border: 0; background: none; color: var(--salvia-scura); font-weight: 700; font: inherit; font-weight: 700; cursor: pointer; padding: 4px 0; }
