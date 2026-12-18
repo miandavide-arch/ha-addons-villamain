@@ -29,6 +29,8 @@ class HAClient:
         self._handlers: dict[str, callable] = {}
         self._id = 0
         self._task = None
+        self._ws = None
+        self._pending: dict[int, asyncio.Future] = {}
 
     def on_event(self, event_type, handler):
         self._handlers[event_type] = handler
@@ -109,6 +111,36 @@ class HAClient:
         except (KeyError, TypeError):
             return []
 
+    async def fire_event(self, event_type, data):
+        if not self.enabled:
+            log.info("[dev] evento %s %s", event_type, data)
+            return
+        async with self.session.post(f"{REST_URL}/events/{event_type}", json=data, timeout=aiohttp.ClientTimeout(total=10)) as r:
+            if r.status >= 400:
+                raise HAError(f"Evento {event_type}: HTTP {r.status}")
+
+    async def get_state(self, entity_id):
+        if not self.enabled:
+            return None
+        async with self.session.get(f"{REST_URL}/states/{entity_id}", timeout=aiohttp.ClientTimeout(total=10)) as r:
+            return await r.json() if r.status == 200 else None
+
+    async def ws_request(self, msg, timeout=30):
+        """Richiesta WebSocket con risposta (es. statistiche a lungo termine)."""
+        if not self._ws or not self.connesso:
+            raise HAError("Home Assistant non collegato")
+        i = self._next()
+        fut = asyncio.get_running_loop().create_future()
+        self._pending[i] = fut
+        await self._ws.send_json({**msg, "id": i})
+        return await asyncio.wait_for(fut, timeout)
+
+    async def variazione(self, entity_id, inizio, fine, periodo="month"):
+        """Variazione di un contatore cumulativo (kWh) per periodo, dalle statistiche a lungo termine."""
+        res = await self.ws_request({"type": "recorder/statistics_during_period", "start_time": inizio, "end_time": fine,
+                                     "statistic_ids": [entity_id], "period": periodo, "types": ["change"]})
+        return [{"inizio": x.get("start"), "valore": x.get("change") or 0} for x in (res or {}).get(entity_id, [])]
+
     # --- WebSocket -----------------------------------------------------
     def _next(self):
         self._id += 1
@@ -134,6 +166,7 @@ class HAClient:
                         i = self._next()
                         abbonamenti[i] = ("todo", self.todo_entity)
                         await ws.send_json({"id": i, "type": "todo/item/subscribe", "entity_id": self.todo_entity})
+                    self._ws = ws
                     self.connesso = True
                     attesa = 5
                     log.info("Connesso a Home Assistant (lista spesa: %s)", self.todo_entity)
@@ -149,10 +182,23 @@ class HAClient:
             except Exception as e:
                 log.warning("WebSocket Home Assistant: %s (riprovo tra %ss)", e, attesa)
             self.connesso = False
+            self._ws = None
+            for f in self._pending.values():
+                if not f.done():
+                    f.set_exception(HAError("connessione chiusa"))
+            self._pending.clear()
             await asyncio.sleep(attesa)
             attesa = min(attesa * 2, 300)
 
     async def _dispatch(self, d, abbonamenti):
+        if d.get("type") == "result" and d.get("id") in self._pending:
+            f = self._pending.pop(d["id"])
+            if not f.done():
+                if d.get("success"):
+                    f.set_result(d.get("result"))
+                else:
+                    f.set_exception(HAError(str(d.get("error"))))
+            return
         if d.get("type") == "result":
             if not d.get("success"):
                 log.error("Richiesta WebSocket %s rifiutata: %s", abbonamenti.get(d.get("id")), d.get("error"))

@@ -1,0 +1,294 @@
+"""Conti di casa: bollette dalla mail, scontrini con l'AI, budget, ricorrenti, energia, frigo/congelatore, resoconto mensile."""
+import hashlib
+import json
+import logging
+import re
+import uuid
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from errori import ApiError, estrai_json
+from spese import Spese, norm
+
+log = logging.getLogger("magazzino.conti")
+MEDIA_DIR = Path("/media/magazzino_casa")
+MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"]
+IMP_RE = r"(\d{1,3}(?:\.\d{3})*,\d{2}|\d+[.,]\d{2})"
+
+
+def num(s):
+    s = s.strip()
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    return float(s)
+
+
+def data_it(s):
+    m = re.match(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})", s)
+    if not m:
+        return None
+    g, me, a = map(int, m.groups())
+    a = a + 2000 if a < 100 else a
+    try:
+        return date(a, me, g).isoformat()
+    except ValueError:
+        return None
+
+
+def leggi_bolletta(testo):
+    """Estrae importo, scadenza, periodo e consumi dal testo di una mail di bolletta."""
+    t = " ".join((testo or "").split())
+    tl = t.lower()
+    importo = None
+    for pat in (rf"(?:totale|importo)(?: da pagare| bolletta| fattura| complessivo)?[^0-9€]{{0,25}}€?\s*{IMP_RE}",
+                rf"€\s*{IMP_RE}", rf"{IMP_RE}\s*(?:€|euro)"):
+        m = re.search(pat, t, re.I)
+        if m:
+            importo = num(m.group(1))
+            break
+    scad = None
+    m = re.search(r"scadenza[^0-9]{0,30}(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})", t, re.I)
+    if m:
+        scad = data_it(m.group(1))
+    dal = al = None
+    m = re.search(r"dal\s+(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})\s+al\s+(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})", t, re.I)
+    if m:
+        dal, al = data_it(m.group(1)), data_it(m.group(2))
+    kwh = smc = None
+    m = re.search(r"(\d{1,3}(?:\.\d{3})*(?:,\d+)?|\d+(?:[.,]\d+)?)\s*kwh", tl)
+    if m:
+        kwh = num(m.group(1)) if "," in m.group(1) else float(m.group(1).replace(".", "")) if re.fullmatch(r"\d{1,3}(\.\d{3})+", m.group(1)) else float(m.group(1))
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*smc", tl)
+    if m:
+        smc = num(m.group(1)) if "," in m.group(1) else float(m.group(1))
+    tipo = "luce" if (kwh or re.search(r"luce|energia elettrica|\bpod\b", tl)) else "gas" if (smc or re.search(r"\bgas\b|\bpdr\b", tl)) \
+        else "acqua" if "acqua" in tl else "telefono" if re.search(r"fibra|mobile|internet|telefon", tl) else None
+    return {"importo": importo, "scadenza": scad, "periodo_dal": dal, "periodo_al": al, "kwh": kwh, "smc": smc, "tipo": tipo}
+
+
+class Conti:
+    def __init__(self, mag):
+        self.mag = mag
+        self.opt = mag.opt
+        self.persone = [p.strip() for p in str(self.opt.get("chi_paga") or "Io").split(",") if p.strip()]
+        self.sp = Spese(mag.db, self.persone)
+        self.frigo_spento_da = {}
+
+    # --- spese da altre app (es. babysitter dall'app Famiglia) ---------
+    async def on_spesa_evento(self, data):
+        try:
+            imp = float(data.get("importo") or 0)
+        except (TypeError, ValueError):
+            return
+        if imp <= 0:
+            return
+        cat = self.sp.cat_id(data.get("categoria") or "") or None
+        sid = self.sp.aggiungi(data.get("data") or date.today().isoformat(), imp, data.get("descrizione") or "Spesa",
+                               cat, data.get("chi") or self.persone[0], data.get("fonte") or "app", data.get("rif"))
+        if sid:
+            log.info("Spesa registrata da evento: %s € %s", data.get("descrizione"), imp)
+            await self.controlla_budget()
+            self.mag.cambiato()
+
+    # --- bollette dalla mail -------------------------------------------
+    def e_bolletta(self, mittente, oggetto):
+        fornitori = [f.strip().lower() for f in str(self.opt.get("fornitori_bollette") or "").split(",") if f.strip()]
+        testo = f"{mittente} {oggetto}".lower()
+        return next((f for f in fornitori if f in testo), None)
+
+    def chi_da_casella(self, username):
+        u = (username or "").lower()
+        for p in self.persone:
+            if p.lower() in u:
+                return p
+        return self.persone[0]
+
+    async def on_bolletta(self, fornitore, data):
+        oggetto = data.get("subject") or ""
+        info = leggi_bolletta(f"{oggetto}\n{data.get('text') or ''}")
+        if not info["importo"]:
+            log.info("Mail di %s senza importo leggibile: %s", fornitore, oggetto)
+            return
+        chi = self.chi_da_casella(data.get("username"))
+        rif = hashlib.sha1(f"mail|{data.get('entry_id')}|{data.get('uid')}|{oggetto}".encode()).hexdigest()
+        bid = self.sp.registra_bolletta(fornitore.title(), info["importo"], info["scadenza"], chi, oggetto, info["tipo"],
+                                        info["periodo_dal"], info["periodo_al"], info["kwh"], info["smc"], rif)
+        if not bid:
+            return
+        testo = f"€ {info['importo']:.2f}".replace(".", ",")
+        if info["scadenza"]:
+            testo += f", scade il {date.fromisoformat(info['scadenza']).strftime('%d/%m')}"
+        if info["kwh"]:
+            testo += f" · {info['kwh']:g} kWh"
+        confronto = await self.confronto_bolletta(bid)
+        if confronto and confronto.get("anomalia"):
+            testo += f"\n⚠️ {confronto['messaggio']}"
+        await self.mag.notifica(f"🧾 Bolletta {fornitore.title()} ({chi})", testo, tag=f"mag_bol_{bid}", gruppo="conti")
+        await self.controlla_budget()
+        self.mag.cambiato()
+
+    # --- scontrini e fatture con l'AI ----------------------------------
+    async def leggi_scontrino(self, contenuto: bytes, estensione: str, chi: str):
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        nome = f"{uuid.uuid4().hex}.{estensione}"
+        (MEDIA_DIR / nome).write_bytes(contenuto)
+        categorie = [c["nome"] for c in self.sp.categorie() if not c["esclusa"]]
+        istruzioni = ("Leggi questo scontrino o fattura italiana. Rispondi SOLO con JSON: "
+                      '{"data":"AAAA-MM-GG","importo":12.34,"negozio":"...","descrizione":"breve, es. spesa settimanale",'
+                      f'"categoria":"una tra: {", ".join(categorie)}","detraibile":false}}. '
+                      "importo = totale pagato. detraibile = true solo per spese mediche/farmacia con codice fiscale, "
+                      "rette scolastiche, assicurazioni o lavori in casa.")
+        payload = {"task_name": "Scontrino Magazzino Casa", "instructions": istruzioni,
+                   "attachments": [{"media_content_id": f"media-source://media_source/local/magazzino_casa/{nome}",
+                                    "media_content_type": "application/pdf" if estensione == "pdf" else "image/jpeg"}]}
+        if self.opt.get("ai_task_entity"):
+            payload["entity_id"] = self.opt["ai_task_entity"]
+        try:
+            res = await self.mag.ha.call_service("ai_task", "generate_data", payload, return_response=True)
+            dati = estrai_json(((res or {}).get("service_response") or {}).get("data"))
+        except Exception as e:
+            raise ApiError(503, f"Non riesco a leggere lo scontrino ({str(e)[:120]}). Serve Google Gemini collegato in Home Assistant.")
+        try:
+            imp = float(str(dati.get("importo")).replace(",", "."))
+        except (TypeError, ValueError):
+            raise ApiError(422, "Non trovo il totale nello scontrino: inseriscilo a mano.")
+        cat = self.sp.cat_id(dati.get("categoria") or "") or self.sp.indovina_categoria(dati.get("negozio") or "")
+        d = dati.get("data") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(dati.get("data") or "")) else date.today().isoformat()
+        desc = " – ".join(x for x in (dati.get("negozio"), dati.get("descrizione")) if x) or "Scontrino"
+        sid = self.sp.aggiungi(d, imp, desc, cat, chi, "foto", allegato=nome)
+        if dati.get("detraibile"):
+            self.sp.modifica(sid, {"detraibile": 1})
+        await self.controlla_budget()
+        return sid
+
+    # --- budget -----------------------------------------------------------
+    async def controlla_budget(self):
+        mese = date.today().strftime("%Y-%m")
+        for c in self.sp.riepilogo_mese(mese)["categorie"]:
+            if not c.get("budget"):
+                continue
+            perc = c["totale"] / c["budget"] * 100
+            for soglia in (100, 80):
+                if perc >= soglia:
+                    chiave = f"budget:{c['categoria_id']}:{mese}:{soglia}"
+                    if not self.mag.db.avviso_inviato(chiave):
+                        self.mag.db.segna_avviso(chiave)
+                        if soglia == 100:
+                            self.mag.db.segna_avviso(f"budget:{c['categoria_id']}:{mese}:80")
+                        await self.mag.notifica(
+                            f"{c['icona']} Budget {c['categoria']}: {perc:.0f}%",
+                            f"Spesi € {c['totale']:.2f} su € {c['budget']:.2f} questo mese.".replace(".", ","),
+                            tag=f"mag_bud_{c['categoria_id']}", gruppo="conti")
+                    break
+
+    # --- ricorrenti ---------------------------------------------------
+    async def controlla_ricorrenti(self):
+        for r in self.sp.ricorrenti():
+            if r["giorni"] is None or r["giorni"] > r["avviso_giorni"] or r["giorni"] < -3:
+                continue
+            chiave = f"ric:{r['id']}:{r['prossima']}"
+            if self.mag.db.avviso_inviato(chiave):
+                continue
+            self.mag.db.segna_avviso(chiave)
+            quando = "oggi" if r["giorni"] <= 0 else "domani" if r["giorni"] == 1 else f"tra {r['giorni']} giorni"
+            importo = f" (circa € {r['importo']:.2f})".replace(".", ",") if r["importo"] else ""
+            await self.mag.notifica(f"🔁 {r['nome']}", f"Rinnovo o addebito {quando}{importo}.", tag=f"mag_ric_{r['id']}", gruppo="conti")
+
+    # --- resoconto del mese --------------------------------------------
+    async def resoconto_mensile(self):
+        oggi = date.today()
+        if oggi.day != 1:
+            return
+        prec = (oggi - timedelta(days=1)).strftime("%Y-%m")
+        prima = (oggi.replace(day=1) - timedelta(days=32)).strftime("%Y-%m")
+        r, r0 = self.sp.riepilogo_mese(prec), self.sp.riepilogo_mese(prima)
+        if not r["totale"]:
+            return
+        righe = [f"Totale € {r['totale']:.2f}".replace(".", ",")]
+        if r0["totale"]:
+            diff = r["totale"] - r0["totale"]
+            righe[0] += f" ({'+' if diff >= 0 else '−'}€ {abs(diff):.0f} rispetto a {MESI[int(prima[5:]) - 1]})"
+        righe.append("Più alte: " + ", ".join(f"{c['icona']} {c['categoria']} € {c['totale']:.0f}" for c in r["categorie"][:3]))
+        fuori = [c for c in r["categorie"] if c.get("budget") and c["totale"] > c["budget"]]
+        if fuori:
+            righe.append("Fuori budget: " + ", ".join(c["categoria"] for c in fuori))
+        if r["da_controllare"]:
+            righe.append(f"{r['da_controllare']} spese da controllare")
+        await self.mag.notifica(f"📊 Spese di {MESI[int(prec[5:]) - 1]}", "\n".join(righe), tag="mag_resoconto", gruppo="conti")
+
+    # --- energia: bolletta vs contatore, auto, fotovoltaico ------------
+    async def kwh(self, opzione, dal: date, al: date):
+        eid = (self.opt.get(opzione) or "").strip()
+        if not eid:
+            return None
+        try:
+            righe = await self.mag.ha.variazione(eid, f"{dal.isoformat()}T00:00:00", f"{(al + timedelta(days=1)).isoformat()}T00:00:00", "day")
+        except Exception as e:
+            log.warning("Statistiche %s non disponibili: %s", eid, e)
+            return None
+        return round(sum(x["valore"] for x in righe), 1)
+
+    async def confronto_bolletta(self, bid):
+        b = self.mag.db.one("SELECT * FROM bollette WHERE id = ?", (bid,))
+        if not b or not b["kwh"] or not b["periodo_dal"] or not b["periodo_al"]:
+            return None
+        misurati = await self.kwh("sensore_prelievo_rete", date.fromisoformat(b["periodo_dal"]), date.fromisoformat(b["periodo_al"]))
+        if misurati is None or not misurati:
+            return None
+        diff = (b["kwh"] - misurati) / misurati * 100
+        anomalia = abs(diff) > 15
+        msg = (f"In bolletta {b['kwh']:g} kWh, il contatore di casa ne ha misurati {misurati:g} ({diff:+.0f}%)"
+               + (": controlla se sono consumi stimati." if anomalia else "."))
+        return {"bolletta": b["kwh"], "misurati": misurati, "differenza": round(diff, 1), "anomalia": anomalia, "messaggio": msg}
+
+    async def energia(self, mese: str):
+        dal = date.fromisoformat(f"{mese}-01")
+        al = min((dal.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1), date.today())
+        prezzo = self.sp.prezzo_kwh() or float(self.opt.get("prezzo_kwh_default") or 0) or None
+        prod = await self.kwh("sensore_produzione_fv", dal, al)
+        imm = await self.kwh("sensore_immissione_rete", dal, al)
+        prel = await self.kwh("sensore_prelievo_rete", dal, al)
+        ric = await self.kwh("sensore_ricarica_auto", dal, al)
+        km = await self.kwh("sensore_km_auto", dal, al)
+        autoconsumo = round(prod - imm, 1) if prod is not None and imm is not None else None
+        auto_spese = sum(sp["importo"] for sp in self.sp.lista(mese, self.sp.cat_id("Auto e trasporti"), limite=999) if self.sp.conta(sp))
+        costo_ric = round(ric * prezzo, 2) if ric is not None and prezzo else None
+        totale_auto = round(auto_spese + (costo_ric or 0), 2)
+        return {
+            "mese": mese, "prezzo_kwh": prezzo,
+            "fotovoltaico": {"produzione": prod, "immissione": imm, "autoconsumo": autoconsumo, "prelievo": prel,
+                             "risparmio": round(autoconsumo * prezzo, 2) if autoconsumo is not None and prezzo else None},
+            "auto": {"ricarica_kwh": ric, "costo_ricarica": costo_ric, "altre_spese": round(auto_spese, 2), "totale": totale_auto,
+                     "km": km, "al_km": round(totale_auto / km, 3) if km else None},
+            "bollette": [dict(b, confronto=await self.confronto_bolletta(b["id"])) for b in self.sp.bollette()[:6] if b["tipo"] == "luce"],
+            "configurato": {k: bool((self.opt.get(k) or "").strip()) for k in
+                            ("sensore_produzione_fv", "sensore_immissione_rete", "sensore_prelievo_rete", "sensore_ricarica_auto", "sensore_km_auto")},
+        }
+
+    # --- frigo e congelatore -------------------------------------------
+    async def controlla_frigo(self):
+        for opz, nome, mag_nome in (("sensore_potenza_frigo", "frigo", "Frigo"), ("sensore_potenza_congelatore", "congelatore", "Congelatore")):
+            eid = (self.opt.get(opz) or "").strip()
+            if not eid:
+                continue
+            st = await self.mag.ha.get_state(eid)
+            try:
+                watt = float(st["state"])
+            except (TypeError, ValueError, KeyError):
+                watt = None  # presa irraggiungibile: conta come spento
+            spento = watt is None or watt < 3
+            adesso = datetime.now()
+            if not spento:
+                if self.frigo_spento_da.pop(eid, None) and self.mag.db.avviso_inviato(f"frigo:{eid}"):
+                    self.mag.db.cancella_avviso(f"frigo:{eid}")
+                    await self.mag.notifica(f"✅ Il {nome} è ripartito", f"Assorbe di nuovo {watt:.0f} W.", tag=f"mag_frigo_{nome}", gruppo="allarmi")
+                continue
+            inizio = self.frigo_spento_da.setdefault(eid, adesso)
+            minuti = (adesso - inizio).total_seconds() / 60
+            if minuti >= int(self.opt.get("minuti_allarme_frigo") or 60) and not self.mag.db.avviso_inviato(f"frigo:{eid}"):
+                self.mag.db.segna_avviso(f"frigo:{eid}")
+                prodotti = [p for p in self.mag.db.prodotti() if p["magazzino"] == mag_nome and p["giacenza"] > 0]
+                elenco = ", ".join(p["nome"] for p in prodotti[:8]) or "nessun prodotto registrato"
+                motivo = "non risponde" if watt is None else "non assorbe corrente"
+                await self.mag.notifica(f"🚨 Il {nome} {motivo} da {minuti:.0f} minuti",
+                                        f"Controlla porta, presa e interruttore. Dentro: {elenco}.", tag=f"mag_frigo_{nome}", gruppo="allarmi")

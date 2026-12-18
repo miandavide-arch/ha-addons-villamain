@@ -15,9 +15,13 @@ from pathlib import Path
 from aiohttp import ClientSession, ClientTimeout, web
 
 from db import Store, arrotonda
+from errori import ApiError, estrai_json
+import estratti
+from conti import Conti
+from salute import Salute
 from ha import HAClient
 
-VERSION = "2.0.0"
+VERSION = "2.2.0"
 DATA_DIR = Path(os.environ.get("MAG_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 FOTO_DIR = DATA_DIR / "foto"
@@ -25,7 +29,7 @@ INGRESS_IP = "172.30.32.2"
 KEEPA_DOMINI = {"amazon.it": 8, "amazon.de": 3, "amazon.fr": 4, "amazon.es": 9, "amazon.co.uk": 2, "amazon.com": 1}
 
 OPZIONI_DEFAULT = {
-    "notify_service": "notify.mobile_app_oppo_find_x9",
+    "notify_service": "notify.notify",
     "shopping_list_entity": "todo.shopping_list",
     "giorni_preavviso_scadenza": 3,
     "giorni_anticipo_esaurimento": 5,
@@ -36,6 +40,19 @@ OPZIONI_DEFAULT = {
     "attrezzature": "forno, microonde, sous vide, forno a legna, griglia a gas",
     "keepa_mittente": "keepa.com",
     "dominio_amazon": "amazon.it",
+    "chi_paga": "Io",
+    "fornitori_bollette": "energyme, enel, hera, acegas, wind, windtre, vodafone, tim, iliad, fastweb, cafc, plenitude",
+    "sensore_prelievo_rete": "",
+    "sensore_immissione_rete": "",
+    "sensore_produzione_fv": "",
+    "sensore_ricarica_auto": "",
+    "sensore_km_auto": "",
+    "sensore_potenza_frigo": "",
+    "sensore_potenza_congelatore": "",
+    "minuti_allarme_frigo": 150,
+    "prezzo_kwh_default": 0.3,
+    "bambini": "",
+    "comuni_farmacie": "",
 }
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -44,13 +61,6 @@ log = logging.getLogger("magazzino")
 ASIN_RE = re.compile(r"(?:/dp/|/gp/product/|/gp/aw/d/|[?&]asin=|product/\d{1,2}-)([A-Z0-9]{10})(?![A-Z0-9])", re.I)
 PREZZO_RE = re.compile(r"€\s*(\d[\d.,]*)|(\d[\d.,]*)\s*€")
 COLORE_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-
-
-class ApiError(Exception):
-    def __init__(self, status, messaggio):
-        super().__init__(messaggio)
-        self.status = status
-        self.messaggio = messaggio
 
 
 # --- funzioni di supporto -------------------------------------------------
@@ -126,20 +136,6 @@ def ora_passata(hhmm: str, adesso: datetime):
     return (adesso.hour, adesso.minute) >= (int(h), int(m or 0))
 
 
-def estrai_json(testo):
-    if isinstance(testo, (dict, list)):
-        return testo
-    testo = re.sub(r"^```(?:json)?|```$", "", (testo or "").strip(), flags=re.M).strip()
-    for apri, chiudi in (("{", "}"), ("[", "]")):
-        i, j = testo.find(apri), testo.rfind(chiudi)
-        if i != -1 and j > i:
-            try:
-                return json.loads(testo[i:j + 1])
-            except json.JSONDecodeError:
-                continue
-    raise ValueError("risposta non in formato JSON")
-
-
 class Magazzino:
     def __init__(self):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -155,6 +151,8 @@ class Magazzino:
         self._task = None
         self._sensori_sporchi = asyncio.Event()
         self._lock_ricette = asyncio.Lock()
+        self.conti = Conti(self)
+        self.salute = Salute(self, DATA_DIR / "foglietti")
 
     @staticmethod
     def _leggi_opzioni():
@@ -172,6 +170,7 @@ class Magazzino:
         self.ha.todo_entity = self.opt["shopping_list_entity"]
         self.ha.on_event("mobile_app_notification_action", self.on_azione_notifica)
         self.ha.on_event("imap_content", self.on_imap)
+        self.ha.on_event("casa_spesa", self.conti.on_spesa_evento)
         self.ha.on_todo = self.on_todo
         await self.ha.start()
         self.http = ClientSession(headers={"User-Agent": f"MagazzinoCasa/{VERSION} (Home Assistant app)"},
@@ -420,10 +419,14 @@ class Magazzino:
                 await self.controlla_scorte()
                 adesso = datetime.now()
                 giorno = adesso.date().isoformat()
+                await self.conti.controlla_frigo()
                 if ora_passata(self.opt["ora_avvisi"], adesso) and not self.db.avviso_inviato(f"giro:{giorno}"):
                     self.db.segna_avviso(f"giro:{giorno}")
                     await self.controlla_scadenze()
                     await self.controlla_promemoria()
+                    await self.conti.controlla_ricorrenti()
+                    await self.conti.controlla_budget()
+                    await self.conti.resoconto_mensile()
                 if ora_passata(self.opt["ora_ricette"], adesso) and not self.db.avviso_inviato(f"ricette:{giorno}"):
                     self.db.segna_avviso(f"ricette:{giorno}")
                     await self.notifica_ricette()
@@ -444,8 +447,7 @@ class Magazzino:
                  and p["giacenza"] > 0 and p["giorni_rimasti"] <= anticipo]
         scad = self.db.lotti_in_scadenza(date.today() + timedelta(days=preavviso))
         prom = [r for r in self.db.promemoria() if r["giorni"] <= 0]
-        mese = date.today().strftime("%Y-%m")
-        spesa_mese = round(sum(r["totale"] for r in self.db.spesa_mensile(1) if r["mese"] == mese), 2)
+        spesa_mese = self.conti.sp.riepilogo_mese(date.today().strftime("%Y-%m"))["totale"]
         return {"prodotti": prodotti, "sotto": sotto, "esaur": esaur, "scad": scad, "prom": prom, "spesa_mese": spesa_mese}
 
     async def pubblica_sensori(self):
@@ -460,9 +462,17 @@ class Magazzino:
             "sensor.magazzino_promemoria": (len(r["prom"]), "Magazzino – promemoria da fare", "mdi:bell-ring-outline",
                                             [f"{x['icona']} {x['nome']}" for x in r["prom"]], "promemoria"),
         }
+        frasi = {
+            "sensor.magazzino_sotto_scorta": ("Mancano: " + ", ".join(p["nome"] for p in r["sotto"] + r["esaur"]) + ".")
+            if (r["sotto"] or r["esaur"]) else "Non manca niente, le scorte sono a posto.",
+            "sensor.magazzino_in_scadenza": ("Stanno per scadere: " + ", ".join(f"{l['nome']}, {giorni_testo(l['scadenza'])}" for l in r["scad"]) + ".")
+            if r["scad"] else "Niente in scadenza nei prossimi giorni.",
+            "sensor.magazzino_promemoria": ("Da fare: " + ", ".join(x["nome"] for x in r["prom"]) + ".") if r["prom"] else "Nessun promemoria per oggi.",
+            "sensor.magazzino_in_esaurimento": ("Stanno per finire: " + ", ".join(p["nome"] for p in r["esaur"]) + ".") if r["esaur"] else "",
+        }
         for eid, (stato, nome, icona, elenco, unita) in sensori.items():
             await self.ha.set_state(eid, stato, {"friendly_name": nome, "icon": icona, "elenco": elenco,
-                                                 "unit_of_measurement": unita})
+                                                 "unit_of_measurement": unita, "frase": frasi.get(eid, "")})
         await self.ha.set_state("sensor.magazzino_spesa_mese", r["spesa_mese"], {
             "friendly_name": "Magazzino – spesa del mese", "icon": "mdi:cart-outline",
             "unit_of_measurement": "€", "device_class": "monetary"})
@@ -561,6 +571,9 @@ class Magazzino:
     async def on_imap(self, data):
         mittente = (data.get("sender") or "").lower()
         if self.opt["keepa_mittente"].lower() not in mittente:
+            fornitore = self.conti.e_bolletta(mittente, data.get("subject") or "")
+            if fornitore:
+                await self.conti.on_bolletta(fornitore, data)
             return
         chiave = f"keepa:{data.get('entry_id')}:{data.get('uid')}"
         if self.db.avviso_inviato(chiave):
@@ -669,7 +682,8 @@ def pulisci_prodotto(dati, db: Store, parziale=False):
     if "prezzo_target" in dati:
         out["prezzo_target"] = numero(dati.get("prezzo_target"), "prezzo target", None, 0)
     if "barcode" in dati:
-        out["barcode"] = re.sub(r"\s+", "", dati.get("barcode") or "") or None
+        bc = re.sub(r"\s+", "", dati.get("barcode") or "")
+        out["barcode"] = (bc[1:] if re.fullmatch(r"[Aa]\d{9}", bc) else bc) or None
     if "link_amazon" in dati:
         link = (dati.get("link_amazon") or "").strip() or None
         if link and not link.startswith("http"):
@@ -756,6 +770,7 @@ def crea_app():
             "ora_avvisi": mag.opt["ora_avvisi"], "ora_ricette": mag.opt["ora_ricette"],
             "dominio_amazon": mag.opt["dominio_amazon"],
             "keepa_dominio": KEEPA_DOMINI.get(mag.opt["dominio_amazon"], 8),
+            "chi_paga": mag.conti.persone,
             "magazzini": db.magazzini(),
         })
 
@@ -781,7 +796,7 @@ def crea_app():
             "promemoria": r["prom"], "prossimi_promemoria": [x for x in db.promemoria() if 0 < x["giorni"] <= 7],
             "offerte": offerte, "spesa_mese": r["spesa_mese"],
             "buoni_prezzi": [p for p in r["prodotti"] if p["buon_prezzo"]][:5],
-            "ricette": ricette, "totale_prodotti": len(r["prodotti"]),
+            "ricette": ricette, "totale_prodotti": len(r["prodotti"]), "farmaci_scaduti": sum(1 for f in mag.salute.farmaci() if f["scaduto"] and f["giacenza"] > 0),
         })
 
     # --- magazzini ---
@@ -829,6 +844,9 @@ def crea_app():
             if esiste:
                 raise ApiError(409, f"Questo codice a barre è già di «{esiste['nome']}»")
         pid = db.crea_prodotto(pulito)
+        if isinstance(dati.get("farmaco"), dict) and dati["farmaco"].get("aic"):
+            mag.salute.salva_farmaco(pid, dati["farmaco"])
+            asyncio.create_task(scarica_in_fondo(pid))
         q = numero(dati.get("quantita_iniziale"), "quantità", 0, 0)
         if q:
             db.carica(pid, q, data_iso(dati.get("scadenza")), "inventario", numero(dati.get("prezzo"), "prezzo", None, 0))
@@ -913,7 +931,22 @@ def crea_app():
 
     async def barcode(request):
         code = re.sub(r"\s+", "", request.match_info["code"])
+        aic = re.fullmatch(r"A?(\d{9})", code, re.I)
+        if aic:
+            code = aic.group(1)
         p = db.prodotto_da_barcode(code)
+        if not p and aic:
+            info = None
+            try:
+                info = await mag.salute.cerca_aic(code)
+            except Exception as e:
+                log.info("AIFA non raggiungibile: %s", e)
+            if info:
+                farmaci = db.one("SELECT id FROM magazzini WHERE nome = 'Farmaci'")
+                return web.json_response({"prodotto": None, "suggerimento": {
+                    "nome": info["nome_breve"], "marca": "",
+                    "fonte": "banca dati AIFA", "magazzino_id": farmaci["id"] if farmaci else None, "unita": "conf",
+                    "farmaco": info}})
         if p:
             return web.json_response({"prodotto": db.dettaglio(p["id"])})
         sugg = await mag.cerca_barcode_online(code) if re.fullmatch(r"\d{8,14}", code) else None
@@ -995,7 +1028,305 @@ def crea_app():
         await mag.notifica("🌿 Magazzino Casa", "Le notifiche funzionano.", tag="mag_test")
         return web.json_response({"ok": True})
 
-    app = web.Application(middlewares=[sicurezza], client_max_size=4 * 1024 * 1024)
+
+    # --- conti di casa ---
+    sp = mag.conti.sp
+
+    def pulisci_spesa(dati, parziale=False):
+        out = {}
+        if "importo" in dati or not parziale:
+            v = numero(dati.get("importo"), "importo", None, 0)
+            if not v:
+                raise ApiError(400, "Indica l'importo")
+            out["importo"] = round(v, 2)
+        if "data" in dati or not parziale:
+            out["data"] = data_iso(dati.get("data"), "data") or date.today().isoformat()
+        if "descrizione" in dati or not parziale:
+            out["descrizione"] = (dati.get("descrizione") or "").strip()[:200] or "Spesa"
+        if "categoria_id" in dati:
+            out["categoria_id"] = int(dati["categoria_id"]) if dati.get("categoria_id") not in (None, "") else None
+        if "chi" in dati:
+            out["chi"] = (dati.get("chi") or "").strip() or None
+        for k in ("nota",):
+            if k in dati:
+                out[k] = (dati.get(k) or "").strip() or None
+        for k in ("esclusa", "detraibile"):
+            if k in dati:
+                out[k] = 1 if dati.get(k) else 0
+        return out
+
+    async def spese_lista(request):
+        q = request.query
+        return web.json_response(sp.lista(q.get("mese"), int(q["categoria"]) if q.get("categoria") else None,
+                                          q.get("da_controllare") == "1"))
+
+    async def spese_crea(request):
+        d = pulisci_spesa(await corpo(request))
+        entrata = bool((await corpo(request)).get("entrata"))
+        sid = sp.aggiungi(d["data"], d["importo"], d["descrizione"], d.get("categoria_id"), d.get("chi") or mag.conti.persone[0],
+                          "manuale", nota=d.get("nota"), entrata=entrata)
+        if d.get("detraibile"):
+            sp.modifica(sid, {"detraibile": 1})
+        await mag.conti.controlla_budget()
+        return web.json_response({"id": sid}, status=201)
+
+    async def spese_modifica(request):
+        sid = int(request.match_info["id"])
+        vecchia = db.one("SELECT * FROM spese WHERE id = ?", (sid,))
+        if not vecchia:
+            raise ApiError(404, "Spesa non trovata")
+        d = pulisci_spesa(await corpo(request), parziale=True)
+        sp.modifica(sid, d)
+        applicate = 0
+        if d.get("categoria_id") and d["categoria_id"] != vecchia["categoria_id"] and (await corpo(request)).get("impara", True):
+            applicate = sp.impara(sid, d["categoria_id"])
+        return web.json_response({"ok": True, "applicate": applicate})
+
+    async def spese_elimina(request):
+        sp.elimina(int(request.match_info["id"]))
+        return web.json_response({"ok": True})
+
+    async def spese_riepilogo(request):
+        mese = request.query.get("mese") or date.today().strftime("%Y-%m")
+        return web.json_response({**sp.riepilogo_mese(mese), "andamento": sp.andamento(12), "saldo": sp.saldo(),
+                                  "persone": mag.conti.persone})
+
+    async def spese_categorie(request):
+        return web.json_response(sp.categorie())
+
+    async def spese_salva_categoria(request):
+        cid = int(request.match_info.get("id", 0)) or None
+        dati = await corpo(request)
+        out = {}
+        if "nome" in dati or not cid:
+            nome = (dati.get("nome") or "").strip()
+            if not nome:
+                raise ApiError(400, "Scrivi il nome della categoria")
+            out["nome"] = nome[:40]
+        if "icona" in dati:
+            out["icona"] = (dati.get("icona") or "📎")[:8]
+        if "colore" in dati and COLORE_RE.match(dati.get("colore") or ""):
+            out["colore"] = dati["colore"]
+        if "budget" in dati:
+            out["budget"] = numero(dati.get("budget"), "budget", None, 0) or None
+        for k in ("detraibile", "esclusa"):
+            if k in dati:
+                out[k] = 1 if dati.get(k) else 0
+        sp.salva_categoria(cid, out)
+        await mag.conti.controlla_budget()
+        return web.json_response(sp.categorie())
+
+    def _file_da_json(dati, tipi):
+        m = re.match(r"data:([\w/+.-]+);base64,(.+)", dati.get("dati") or "", re.S)
+        if not m or m.group(1) not in tipi:
+            raise ApiError(400, "File non valido")
+        contenuto = base64.b64decode(m.group(2))
+        if len(contenuto) > 10_000_000:
+            raise ApiError(400, "File troppo grande (massimo 10 MB)")
+        return m.group(1), contenuto
+
+    async def spese_importa(request):
+        dati = await corpo(request)
+        _, contenuto = _file_da_json(dati, ("application/pdf",))
+        tmp = DATA_DIR / f"import_{uuid.uuid4().hex}.pdf"
+        tmp.write_bytes(contenuto)
+        try:
+            est = await asyncio.to_thread(estratti.leggi, str(tmp))
+        except ValueError as e:
+            raise ApiError(422, str(e))
+        finally:
+            tmp.unlink(missing_ok=True)
+        if est["tipo"] == "cassa_rurale" and estratti.controlla_saldi(est) is False:
+            log.warning("Estratto: i saldi non tornano, controllare la lettura")
+        esito = sp.importa(est, (dati.get("chi") or "").strip() or None)
+        await mag.conti.controlla_budget()
+        return web.json_response(esito)
+
+    async def spese_scontrino(request):
+        dati = await corpo(request)
+        tipo, contenuto = _file_da_json(dati, ("image/jpeg", "application/pdf"))
+        sid = await mag.conti.leggi_scontrino(contenuto, "pdf" if tipo == "application/pdf" else "jpg",
+                                              (dati.get("chi") or "").strip() or mag.conti.persone[0])
+        return web.json_response(db.one(sp._SEL + " WHERE sp.id = ?", (sid,)))
+
+    async def ricorrenti_lista(request):
+        return web.json_response({"ricorrenti": sp.ricorrenti(), "suggeriti": sp.suggerisci_ricorrenti()})
+
+    async def ricorrenti_salva(request):
+        rid = int(request.match_info.get("id", 0)) or None
+        dati = await corpo(request)
+        nome = (dati.get("nome") or "").strip()
+        if not nome:
+            raise ApiError(400, "Scrivi il nome")
+        out = {"nome": nome[:60], "importo": numero(dati.get("importo"), "importo", None, 0),
+               "ogni_mesi": int(numero(dati.get("ogni_mesi"), "ogni quanti mesi", 1, 1)),
+               "prossima": data_iso(dati.get("prossima"), "prossima data"),
+               "categoria_id": int(dati["categoria_id"]) if dati.get("categoria_id") else None,
+               "parole": (dati.get("parole") or "").strip() or None,
+               "avviso_giorni": int(numero(dati.get("avviso_giorni"), "giorni di preavviso", 7, 0)),
+               "nota": (dati.get("nota") or "").strip() or None}
+        sp.salva_ricorrente(rid, out)
+        return web.json_response({"ok": True})
+
+    async def ricorrenti_elimina(request):
+        sp.salva_ricorrente(int(request.match_info["id"]), {"attivo": 0})
+        return web.json_response({"ok": True})
+
+    async def spese_detraibili(request):
+        anno = int(request.query.get("anno") or date.today().year)
+        righe = sp.detraibili(anno)
+        if request.query.get("formato") == "csv":
+            import csv, io
+            buf = io.StringIO()
+            w = csv.writer(buf, delimiter=";")
+            w.writerow(["Data", "Descrizione", "Categoria", "Chi", "Importo"])
+            for r in righe:
+                w.writerow([r["data"], r["descrizione"], r["categoria"], r["chi"] or "", f"{r['importo']:.2f}".replace(".", ",")])
+            return web.Response(text=buf.getvalue(), content_type="text/csv",
+                                headers={"Content-Disposition": f'attachment; filename="spese_detraibili_{anno}.csv"'})
+        return web.json_response({"anno": anno, "righe": righe, "totale": round(sum(r["importo"] for r in righe), 2)})
+
+    async def spese_energia(request):
+        return web.json_response(await mag.conti.energia(request.query.get("mese") or date.today().strftime("%Y-%m")))
+
+    async def spese_bollette(request):
+        return web.json_response(sp.bollette())
+
+    # --- salute ---
+    async def scarica_in_fondo(pid):
+        try:
+            await mag.salute.scarica_foglietto(pid)
+        except Exception as e:
+            log.warning("Foglietto del prodotto %s non scaricato: %s", pid, e)
+
+    def bambino_pulito(dati):
+        nome = (dati.get("nome") or "").strip()
+        if not nome:
+            raise ApiError(400, "Scrivi il nome")
+        return {"nome": nome[:40], "nascita": data_iso(dati.get("nascita"), "data di nascita"),
+                "peso": numero(dati.get("peso"), "peso", None, 0.5),
+                "peso_data": date.today().isoformat() if dati.get("peso") not in (None, "") else None}
+
+    async def salute_home(request):
+        return web.json_response({"farmaci": mag.salute.farmaci(), "bambini": mag.salute.bambini(),
+                                  "diario": mag.salute.diario(giorni=int(request.query.get("giorni") or 7))})
+
+    async def salute_farmacie(request):
+        casa = None
+        st = await mag.ha.get_state("zone.home")
+        if st and st.get("attributes", {}).get("latitude"):
+            casa = (st["attributes"]["latitude"], st["attributes"]["longitude"])
+        if not str(mag.opt.get("comuni_farmacie") or "").strip():
+            return web.json_response({"farmacie": [], "configurato": False})
+        return web.json_response({"farmacie": await mag.salute.farmacie_di_turno(casa), "configurato": True,
+                                  "aggiornato": datetime.now().isoformat(timespec="minutes")})
+
+    async def salute_aifa(request):
+        q = (request.query.get("q") or "").strip()
+        if len(q) < 3:
+            raise ApiError(400, "Scrivi almeno 3 lettere")
+        try:
+            return web.json_response([x for x in await mag.salute.aifa(q) if x["commercio"] and not x["revocato"]][:40])
+        except Exception as e:
+            raise ApiError(502, f"Banca dati AIFA non raggiungibile ({e})")
+
+    async def salute_farmaco(request):
+        p = prodotto_o_404(request)
+        f = mag.salute.dettaglio(p["id"])
+        return web.json_response({"prodotto_id": p["id"], "farmaco": f})
+
+    async def salute_farmaco_collega(request):
+        p = prodotto_o_404(request)
+        info = await corpo(request)
+        if not info.get("aic"):
+            raise ApiError(400, "Scegli una confezione")
+        mag.salute.salva_farmaco(p["id"], info)
+        if not p.get("barcode"):
+            db.aggiorna_prodotto(p["id"], {"barcode": info["aic"]})
+        await scarica_in_fondo(p["id"])
+        return web.json_response({"prodotto_id": p["id"], "farmaco": mag.salute.dettaglio(p["id"])})
+
+    async def salute_foglietto_aggiorna(request):
+        p = prodotto_o_404(request)
+        try:
+            await mag.salute.scarica_foglietto(p["id"])
+        except ApiError:
+            raise
+        except Exception as e:
+            raise ApiError(502, f"Foglietto non scaricato ({e})")
+        return web.json_response({"prodotto_id": p["id"], "farmaco": mag.salute.dettaglio(p["id"])})
+
+    async def salute_foglietto_pdf(request):
+        nome = request.match_info["nome"]
+        f = DATA_DIR / "foglietti" / nome
+        if not re.fullmatch(r"fi_\d+_\d{6}\.pdf", nome) or not f.exists():
+            raise web.HTTPNotFound()
+        return web.FileResponse(f, headers={"Content-Type": "application/pdf", "Cache-Control": "max-age=86400"})
+
+    async def salute_sintomo(request):
+        dati = await corpo(request)
+        persona = (dati.get("persona") or "").strip() or None
+        return web.json_response(await mag.salute.consiglia(dati.get("sintomo"), persona,
+                                                            numero(dati.get("temperatura"), "temperatura", None, 30)))
+
+    async def salute_bambino(request):
+        bid = int(request.match_info.get("id", 0)) or None
+        out = bambino_pulito(await corpo(request))
+        if bid:
+            vecchio = db.one("SELECT * FROM bambini WHERE id = ?", (bid,))
+            if not vecchio:
+                raise ApiError(404, "Bambino non trovato")
+            if out["peso"] == vecchio["peso"]:
+                out["peso_data"] = vecchio["peso_data"]
+            db.x("UPDATE bambini SET nome = ?, nascita = ?, peso = ?, peso_data = ? WHERE id = ?",
+                 (out["nome"], out["nascita"], out["peso"], out["peso_data"], bid))
+        else:
+            db.x("INSERT INTO bambini(nome, nascita, peso, peso_data) VALUES (?,?,?,?)",
+                 (out["nome"], out["nascita"], out["peso"], out["peso_data"]))
+        return web.json_response(mag.salute.bambini())
+
+    async def salute_bambino_elimina(request):
+        db.x("DELETE FROM bambini WHERE id = ?", (int(request.match_info["id"]),))
+        return web.json_response(mag.salute.bambini())
+
+    async def salute_diario_aggiungi(request):
+        dati = await corpo(request)
+        persona = (dati.get("persona") or "").strip()
+        tipo = dati.get("tipo")
+        if not persona or tipo not in ("febbre", "farmaco", "nota"):
+            raise ApiError(400, "Indica chi e cosa registrare")
+        quando = dati.get("quando") or datetime.now().isoformat(timespec="minutes")
+        try:
+            quando = datetime.fromisoformat(str(quando)[:16]).isoformat(timespec="minutes")
+        except ValueError:
+            raise ApiError(400, "Ora non valida")
+        temp = numero(dati.get("temperatura"), "temperatura", None, 30)
+        if temp is not None and temp > 43:
+            raise ApiError(400, "Temperatura non valida")
+        pid, farmaco, principio = None, (dati.get("farmaco") or "").strip() or None, None
+        if tipo == "farmaco":
+            if dati.get("prodotto_id"):
+                pid = int(dati["prodotto_id"])
+                p = db.prodotto(pid)
+                if not p:
+                    raise ApiError(404, "Farmaco non trovato")
+                farmaco = p["nome"]
+                principio = (mag.salute.dettaglio(pid) or {}).get("principio_attivo")
+            if not farmaco:
+                raise ApiError(400, "Quale farmaco?")
+        if tipo == "febbre" and temp is None:
+            raise ApiError(400, "Scrivi la temperatura")
+        db.x("INSERT INTO diario_salute(persona, quando, tipo, temperatura, prodotto_id, farmaco, principio_attivo, quantita, nota) "
+             "VALUES (?,?,?,?,?,?,?,?,?)",
+             (persona[:40], quando, tipo, temp, pid, farmaco, principio, (dati.get("quantita") or "").strip()[:40] or None,
+              (dati.get("nota") or "").strip()[:300] or None))
+        return web.json_response({"diario": mag.salute.diario(giorni=int(dati.get("giorni") or 7))})
+
+    async def salute_diario_elimina(request):
+        db.x("DELETE FROM diario_salute WHERE id = ?", (int(request.match_info["id"]),))
+        return web.json_response({"ok": True})
+
+    app = web.Application(middlewares=[sicurezza], client_max_size=16 * 1024 * 1024)
     app["mag"] = mag
     app.on_startup.append(mag.avvia)
     app.on_cleanup.append(mag.ferma)
@@ -1033,6 +1364,36 @@ def crea_app():
     r.add_post("/api/spesa/{uid}/{azione:completa|riapri}", spesa_stato)
     r.add_delete("/api/spesa/{uid}", spesa_elimina)
     r.add_post("/api/test-notifica", test_notifica)
+    r.add_get("/api/spese", spese_lista)
+    r.add_post("/api/spese", spese_crea)
+    r.add_put("/api/spese/{id:\\d+}", spese_modifica)
+    r.add_delete("/api/spese/{id:\\d+}", spese_elimina)
+    r.add_get("/api/spese/riepilogo", spese_riepilogo)
+    r.add_get("/api/spese/categorie", spese_categorie)
+    r.add_post("/api/spese/categorie", spese_salva_categoria)
+    r.add_put("/api/spese/categorie/{id:\\d+}", spese_salva_categoria)
+    r.add_post("/api/spese/importa", spese_importa)
+    r.add_post("/api/spese/scontrino", spese_scontrino)
+    r.add_get("/api/spese/ricorrenti", ricorrenti_lista)
+    r.add_post("/api/spese/ricorrenti", ricorrenti_salva)
+    r.add_put("/api/spese/ricorrenti/{id:\\d+}", ricorrenti_salva)
+    r.add_delete("/api/spese/ricorrenti/{id:\\d+}", ricorrenti_elimina)
+    r.add_get("/api/spese/detraibili", spese_detraibili)
+    r.add_get("/api/spese/energia", spese_energia)
+    r.add_get("/api/spese/bollette", spese_bollette)
+    r.add_get("/api/salute", salute_home)
+    r.add_get("/api/salute/farmacie", salute_farmacie)
+    r.add_get("/api/salute/aifa", salute_aifa)
+    r.add_get("/api/salute/farmaci/{id:\\d+}", salute_farmaco)
+    r.add_post("/api/salute/farmaci/{id:\\d+}", salute_farmaco_collega)
+    r.add_post("/api/salute/farmaci/{id:\\d+}/foglietto", salute_foglietto_aggiorna)
+    r.add_get("/salute/foglietto/{nome}", salute_foglietto_pdf)
+    r.add_post("/api/salute/sintomo", salute_sintomo)
+    r.add_post("/api/salute/bambini", salute_bambino)
+    r.add_put("/api/salute/bambini/{id:\\d+}", salute_bambino)
+    r.add_delete("/api/salute/bambini/{id:\\d+}", salute_bambino_elimina)
+    r.add_post("/api/salute/diario", salute_diario_aggiungi)
+    r.add_delete("/api/salute/diario/{id:\\d+}", salute_diario_elimina)
     return app
 
 
