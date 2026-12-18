@@ -65,3 +65,16 @@ configuration:
   comuni_farmacie:
     name: Comuni per la farmacia di turno
     description: Come negli indirizzi di torrinomedica.it, separati da virgola (es. monza, sesto-san-giovanni)
+  ora_menu_settimana:
+    name: Ora del menu della settimana
+    description: La domenica a quest'ora (HH:MM) arrivano le cene della settimana
+  sensore_potenza_rete:
+    name: Sensore potenza scambiata con la rete (W)
+    description: Positivo quando immetti in rete, negativo quando prelevi. Serve per l'avviso «Sole in più»
+  sensore_batteria:
+    name: Sensore carica della batteria di casa (%)
+  soglia_surplus_w:
+    name: Avviso «Sole in più» da (W)
+    description: Potenza immessa in rete oltre cui arriva l'avviso (una volta al giorno, tra le 8 e le 18)
+  soglia_batteria:
+    name: Batteria almeno al (%)
