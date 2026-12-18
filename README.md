@@ -4,9 +4,9 @@ Repository personale di add-on per Home Assistant.
 
 | Add-on | Descrizione |
 |---|---|
-| [Magazzino Casa](magazzino_casa/DOCS.md) | Scorte di casa, scadenze, lista spesa condivisa con Alexa e offerte Keepa |
+| [Magazzino Casa](magazzino_casa/DOCS.md) | Magazzini di casa, scorte e scadenze, lista spesa Alexa, offerte Amazon, promemoria e ricette anti-spreco |
 
-Per installarli: Impostazioni → Componenti aggiuntivi → Negozio → ⋮ → Repository → aggiungi
+Per installarli: Impostazioni → App → Installa app → ⋮ → Repository → aggiungi
 
 ```
 https://github.com/miandavide-arch/ha-addons-villamain
