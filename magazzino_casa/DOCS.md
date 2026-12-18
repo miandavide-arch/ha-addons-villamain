@@ -12,6 +12,24 @@ I magazzini di casa dentro Home Assistant, dal telefono:
 - **Conti**: quanto spendete per magazzino e per mese.
 - **Sensori per dashboard ed Echo Show**: `sensor.magazzino_sotto_scorta`, `sensor.magazzino_in_esaurimento`, `sensor.magazzino_in_scadenza`, `sensor.magazzino_promemoria`, `sensor.magazzino_spesa_mese` (l'attributo `elenco` contiene i nomi).
 
+## Conti di casa
+
+- **Importa estratti**: Conti → ＋ Spesa → *Estratto conto o carta (PDF)*. Legge gli estratti Cassa Rurale FVG e Nexi; riconosce l'intestatario fra i nomi in *chi_paga*. Reimportare lo stesso PDF non crea doppioni.
+- **Categorie**: assegnate in automatico; correggendone una, l'app la ricorda per le spese simili.
+- **Bollette dalla mail**: con l'integrazione IMAP sulle caselle che ricevono le bollette, le mail dei fornitori in *fornitori_bollette* diventano spese (senza contarle due volte quando poi arrivano in banca).
+- **Energia**: compila i sensori `sensore_*` per confronto bolletta/contatore, costo auto e risparmio del fotovoltaico.
+- **Frigo e congelatore**: indica i sensori di potenza delle prese; avviso se non assorbono corrente per `minuti_allarme_frigo`.
+
+## Salute e farmaci
+
+Il magazzino **Farmaci** funziona come gli altri (confezioni, scadenze, scorta minima). In più:
+
+- **Scansione del bollino**: il codice a barre che inizia con *A* è il codice AIC. L'app lo cerca nella banca dati pubblica AIFA, compila nome e principio attivo e scarica il foglio illustrativo ufficiale. Per i farmaci aggiunti a mano c'è «Cerca nella banca dati AIFA».
+- **Ho un sintomo**: scegli per chi, descrivi il disturbo. L'app confronta il testo con la sezione «a cosa serve» dei foglietti dei farmaci validi che avete in casa e mostra quelli pertinenti, con il link al foglietto e la parte «come si usa». Con l'assistente AI di Home Assistant (opzione `ai_task_entity`) la ricerca è più precisa; senza, cerca per parole.
+- **Non calcola dosi** e non sostituisce medico, pediatra o farmacista. Con segnali d'allarme (difficoltà a respirare, convulsioni, febbre alta in un neonato…) suggerisce di chiamare 112 o guardia medica 116117.
+- **Bambini**: età e peso (aggiornalo ogni tanto), diario di febbre e farmaci dati, con l'ora dell'ultima dose dello stesso principio attivo.
+- **Farmacie di turno**: indica in `comuni_farmacie` i comuni vicini come compaiono negli indirizzi di torrinomedica.it (es. `sesto-san-giovanni`). Ordina per distanza dalla posizione di casa di Home Assistant. Prima di partire telefona: i turni possono cambiare.
+
 ## Installazione
 
 1. Impostazioni → App → Installa app → ⋮ → **Repository** → `https://github.com/miandavide-arch/ha-addons-villamain`

@@ -1,7 +1,7 @@
 name: Magazzino Casa
-version: "2.0.0"
+version: "2.2.0"
 slug: magazzino_casa
-description: Magazzini di casa, scorte e scadenze, lista spesa Alexa, offerte Amazon, promemoria e ricette anti-spreco
+description: Magazzini di casa, scorte e scadenze, lista spesa Alexa, offerte Amazon, promemoria, ricette anti-spreco e conti di casa
 url: https://github.com/miandavide-arch/ha-addons-villamain
 arch:
   - amd64
@@ -15,8 +15,11 @@ panel_icon: mdi:fridge-outline
 panel_title: Magazzino
 homeassistant_api: true
 hassio_api: true
+map:
+  - type: media
+    read_only: false
 options:
-  notify_service: notify.mobile_app_oppo_find_x9
+  notify_service: notify.notify
   shopping_list_entity: todo.shopping_list
   giorni_preavviso_scadenza: 3
   giorni_anticipo_esaurimento: 5
@@ -27,6 +30,19 @@ options:
   attrezzature: forno, microonde, sous vide, forno a legna, griglia a gas
   keepa_mittente: keepa.com
   dominio_amazon: amazon.it
+  chi_paga: Io
+  fornitori_bollette: energyme, enel, hera, acegas, wind, windtre, vodafone, tim, iliad, fastweb, cafc, plenitude
+  sensore_prelievo_rete: ""
+  sensore_immissione_rete: ""
+  sensore_produzione_fv: ""
+  sensore_ricarica_auto: ""
+  sensore_km_auto: ""
+  sensore_potenza_frigo: ""
+  sensore_potenza_congelatore: ""
+  minuti_allarme_frigo: 150
+  prezzo_kwh_default: 0.3
+  bambini: ""
+  comuni_farmacie: ""
 schema:
   notify_service: str
   shopping_list_entity: str
@@ -39,3 +55,16 @@ schema:
   attrezzature: str
   keepa_mittente: str
   dominio_amazon: list(amazon.it|amazon.de|amazon.fr|amazon.es|amazon.co.uk|amazon.com)
+  chi_paga: str
+  fornitori_bollette: str
+  sensore_prelievo_rete: str?
+  sensore_immissione_rete: str?
+  sensore_produzione_fv: str?
+  sensore_ricarica_auto: str?
+  sensore_km_auto: str?
+  sensore_potenza_frigo: str?
+  sensore_potenza_congelatore: str?
+  minuti_allarme_frigo: int(30,1440)
+  prezzo_kwh_default: float(0,2)
+  bambini: str?
+  comuni_farmacie: str?
