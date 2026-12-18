@@ -1,42 +1,40 @@
-# Magazzino Casa
+# Magazzino Casa 🌿
 
-Magazzino dei prodotti di casa (alimentari, cura della casa, cura della persona) dentro Home Assistant:
+I magazzini di casa dentro Home Assistant, dal telefono:
 
-- scorte con scorta minima, posizione in casa e scadenze per confezione;
-- carico e scarico con lo scanner del codice a barre (nome e foto da Open Food / Beauty / Products Facts) o a mano;
-- lista della spesa condivisa con Alexa (tramite l'integrazione **Alexa Devices**);
-- avvisi sul telefono per scorta bassa, scadenze e offerte Keepa, con pulsanti per agire subito.
+- **Magazzini** personalizzabili (Frigo, Congelatore, Dispensa, Casa, Bagno, Gatti, Giardino…), ognuno con icona e colore.
+- **Scorte e scadenze** per confezione; quando usi un prodotto si toglie prima quello che scade prima.
+- **Previsione**: l'app impara quanto consumate e avvisa *«sta per finire»* in tempo per ordinare.
+- **Lista della spesa condivisa con Alexa** (integrazione *Alexa Devices*): spuntando un prodotto ti chiede quanti caricarne.
+- **Offerte Amazon** dagli alert gratuiti di Keepa, con storico prezzi e badge *buon prezzo*.
+- **Promemoria** ricorrenti (lettiera, lavatrice, filtro acqua, sale addolcitore…) con «Fatto» nella notifica; se collegati a un prodotto lo scaricano da soli.
+- **Ricette anti-spreco** con l'assistente AI di Home Assistant (es. Google Gemini, gratis).
+- **Conti**: quanto spendete per magazzino e per mese.
+- **Sensori per dashboard ed Echo Show**: `sensor.magazzino_sotto_scorta`, `sensor.magazzino_in_esaurimento`, `sensor.magazzino_in_scadenza`, `sensor.magazzino_promemoria`, `sensor.magazzino_spesa_mese` (l'attributo `elenco` contiene i nomi).
 
-## 1. Installazione
+## Installazione
 
-1. Impostazioni → Componenti aggiuntivi → Negozio → ⋮ → **Repository** → aggiungi
-   `https://github.com/miandavide-arch/ha-addons-villamain`
-2. Installa **Magazzino Casa**, attiva **Mostra nella barra laterale** e avvialo.
-3. Apri **Magazzino** dal menu laterale (anche dall'app Companion).
+1. Impostazioni → App → Installa app → ⋮ → **Repository** → `https://github.com/miandavide-arch/ha-addons-villamain`
+2. Installa **Magazzino Casa**, attiva **Mostra nella barra laterale** e avvia.
 
-## 2. Lista della spesa con Alexa
+## Lista della spesa con Alexa
 
-1. Impostazioni → Dispositivi e servizi → **Aggiungi integrazione** → **Alexa Devices**, accedi con l'account Amazon degli Echo.
-2. Cerca l'entità della lista spesa di Alexa (es. `todo.…_shopping_list`).
-3. Nella **Configurazione** dell'add-on metti quell'entità in *Lista della spesa* e riavvia.
+1. Impostazioni → Dispositivi e servizi → Aggiungi integrazione → **Alexa Devices** (account Amazon degli Echo).
+2. Nella Configurazione dell'app metti l'entità della lista spesa di Alexa in *Lista della spesa* e riavvia.
+3. Nei prodotti compila **Come lo dite ad Alexa** (es. «latte», «crocchette») per abbinare le voci.
 
-Come funziona:
+## Ricette (Google Gemini, gratis)
 
-- «Alexa, aggiungi il latte alla lista della spesa» → la voce compare nell'app;
-- quando un prodotto scende alla scorta minima arriva la notifica **Aggiungi alla spesa**;
-- quando una voce viene spuntata (app Alexa o Magazzino) arriva la domanda **quanti ne carico?** (1, 2 o *Altro numero*): la quantità entra in magazzino. Se spunti dall'app Magazzino la domanda compare direttamente lì, con la scadenza.
+1. Crea una chiave gratuita su aistudio.google.com (*Get API key*).
+2. Impostazioni → Dispositivi e servizi → Aggiungi integrazione → **Google Generative AI**, incolla la chiave.
+3. Impostazioni → Assistenti vocali / AI: imposta Gemini come **attività AI predefinita** (oppure scrivi l'entità `ai_task.…` nell'opzione *Assistente AI per le ricette*).
 
-Per abbinare la voce di Alexa al prodotto compila **Nome nella lista spesa** (es. «latte», «detersivo»), cioè come lo dite ad Alexa.
+## Offerte Keepa (gratis)
 
-## 3. Offerte Keepa (gratis)
-
-1. Crea una Gmail dedicata, attiva la verifica in due passaggi e genera una **password per le app**.
-2. Registrati su keepa.com con quella mail. Per ogni prodotto: apri la pagina Keepa (pulsante *Keepa* nella scheda del prodotto) e imposta il **prezzo desiderato** con notifica via email.
-3. In Home Assistant aggiungi l'integrazione **IMAP**: server `imap.gmail.com`, porta 993, utente = la Gmail dedicata, password = password per le app, cartella `INBOX`.
-   Nelle *Opzioni* dell'integrazione: ricerca `UnSeen UnDeleted`, **dimensione massima del messaggio 30000**, evento attivo.
-4. Ogni mail di Keepa diventa una notifica «In offerta» con i pulsanti **Compra su Amazon** e **Vedi su Keepa**; il prezzo finisce nello storico del prodotto.
-
-Perché un'offerta venga abbinata al prodotto giusto, nel prodotto inserisci il **link Amazon** (l'ASIN si ricava da solo).
+1. Gmail dedicata con verifica in due passaggi e **password per le app**.
+2. Su keepa.com (registrato con quella mail) imposta per ogni prodotto il prezzo desiderato con notifica email (pulsante *Imposta alert su Keepa* nella scheda prodotto).
+3. Integrazione **IMAP**: `imap.gmail.com`, porta 993, cartella `INBOX`; nelle opzioni: dimensione massima messaggio 30000, evento attivo.
+4. Nel prodotto inserisci il **link Amazon**: le offerte vengono abbinate da sole.
 
 ## Opzioni
 
@@ -44,13 +42,16 @@ Perché un'offerta venga abbinata al prodotto giusto, nel prodotto inserisci il 
 |---|---|
 | `notify_service` | servizio di notifica del telefono |
 | `shopping_list_entity` | entità todo della lista spesa |
-| `giorni_preavviso_scadenza` | giorni di anticipo per l'avviso scadenze |
-| `ora_controllo_scadenze` | ora dell'avviso scadenze giornaliero |
-| `keepa_mittente` | testo nel mittente delle mail Keepa |
-| `dominio_amazon` | sito Amazon per i link |
+| `giorni_preavviso_scadenza` | anticipo avviso scadenze |
+| `giorni_anticipo_esaurimento` | avviso «sta per finire» quando mancano questi giorni |
+| `ora_avvisi` | ora di scadenze e promemoria |
+| `ora_ricette` | ora delle idee ricette (solo se qualcosa scade) |
+| `ai_task_entity` | assistente AI (vuoto = predefinito) |
+| `persone`, `attrezzature` | usati per le ricette |
+| `keepa_mittente`, `dominio_amazon` | offerte Amazon |
 
 I dati stanno in `/data/magazzino.db` (SQLite) e sono inclusi nei backup di Home Assistant.
 
 ## Scanner
 
-Nell'app Companion la fotocamera dal vivo può non essere consentita: in quel caso usa **Fotografa il codice**, che apre la fotocamera del telefono e legge il codice dalla foto.
+Se nell'app Companion la fotocamera dal vivo non è consentita, usa **Fotografa**: legge il codice da una foto.

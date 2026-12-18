@@ -1,7 +1,7 @@
 name: Magazzino Casa
-version: "1.0.0"
+version: "2.0.0"
 slug: magazzino_casa
-description: Scorte di casa, scadenze, lista spesa condivisa con Alexa e offerte Keepa
+description: Magazzini di casa, scorte e scadenze, lista spesa Alexa, offerte Amazon, promemoria e ricette anti-spreco
 url: https://github.com/miandavide-arch/ha-addons-villamain
 arch:
   - amd64
@@ -19,13 +19,23 @@ options:
   notify_service: notify.mobile_app_oppo_find_x9
   shopping_list_entity: todo.shopping_list
   giorni_preavviso_scadenza: 3
-  ora_controllo_scadenze: "09:00"
+  giorni_anticipo_esaurimento: 5
+  ora_avvisi: "09:00"
+  ora_ricette: "17:00"
+  ai_task_entity: ""
+  persone: 4
+  attrezzature: forno, microonde, sous vide, forno a legna, griglia a gas
   keepa_mittente: keepa.com
   dominio_amazon: amazon.it
 schema:
   notify_service: str
   shopping_list_entity: str
   giorni_preavviso_scadenza: int(0,60)
-  ora_controllo_scadenze: match(^([01]\d|2[0-3]):[0-5]\d$)
+  giorni_anticipo_esaurimento: int(1,60)
+  ora_avvisi: match(^([01]\d|2[0-3]):[0-5]\d$)
+  ora_ricette: match(^([01]\d|2[0-3]):[0-5]\d$)
+  ai_task_entity: str?
+  persone: int(1,20)
+  attrezzature: str
   keepa_mittente: str
   dominio_amazon: list(amazon.it|amazon.de|amazon.fr|amazon.es|amazon.co.uk|amazon.com)
