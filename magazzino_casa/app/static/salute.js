@@ -23,14 +23,14 @@ async function vistaSalute() {
   $('#main').innerHTML = `<div class="dentro">
     ${EMERGENZA}
     <div class="filtri" id="sal-tab">
-      ${[['sintomi', 'Ho un sintomo'], ['farmaci', 'Farmaci'], ['bambini', 'Bambini'], ['farmacie', 'Farmacie']].map(([k, t]) =>
+      ${[['sintomi', 'Sintomo'], ['terapie', 'Terapie'], ['farmaci', 'Farmaci'], ['bambini', 'Bambini'], ['farmacie', 'Farmacie']].map(([k, t]) =>
         `<button data-t="${k}" class="${S.saluteTab === k ? 'attivo' : ''}">${t}</button>`).join('')}
     </div>
     <div id="sal-corpo"><div class="vuoto">Carico…</div></div></div>`;
   $('#sal-tab').addEventListener('click', (e) => { const b = e.target.closest('[data-t]'); if (!b) return; S.saluteTab = b.dataset.t; vistaSalute(); });
   try {
     S.salute = await api('salute');
-    await ({ sintomi: saluteSintomi, farmaci: saluteFarmaci, bambini: saluteBambini, farmacie: saluteFarmacie })[S.saluteTab]();
+    await ({ sintomi: saluteSintomi, terapie: saluteTerapie, farmaci: saluteFarmaci, bambini: saluteBambini, farmacie: saluteFarmacie })[S.saluteTab]();
   } catch (e) { $('#sal-corpo').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; }
 }
 
@@ -309,4 +309,90 @@ async function saluteFarmacie() {
     <div class="sezione"><h2>Le altre vicine</h2><span class="nota">aggiornato ${oraIt(r.aggiornato)}</span></div>
     <div class="lista">${r.farmacie.filter((f) => !f.di_turno).map(scheda).join('')}</div>
     <p class="nota">Turni da torrinomedica.it (dati Regione FVG). Possono cambiare all'ultimo: prima di partire telefona o controlla il cartello affisso in farmacia.</p>`;
+}
+
+/* ---------- terapie ---------- */
+const STATO_DOSE = { data: ['salvia', '✓'], attesa: ['', ''], non_confermata: ['rosso', '?'], saltata: ['', '–'], annullata: ['', '×'] };
+
+async function saluteTerapie() {
+  const el = $('#sal-corpo');
+  const r = await api('salute/terapie?tutte=1');
+  const attive = r.terapie.filter((t) => t.attiva);
+  const finite = r.terapie.filter((t) => !t.attiva);
+  const pillola = (d) => {
+    const [cls, seg] = STATO_DOSE[d.stato] || ['', ''];
+    return `<button class="dose ${cls} ${d.stato}" data-dose="${d.id}" data-stato="${d.stato}" title="${esc(d.stato)}"><b>${d.previsto.slice(11, 16)}</b>${seg ? `<span>${seg}</span>` : ''}</button>`;
+  };
+  const scheda = (t) => {
+    const daFare = t.in_corso.filter((d) => d.stato !== 'data');
+    return `<div class="card terapia">
+      <div class="testa-f"><div><h3>${esc(t.farmaco)}</h3>
+        <div class="nota" style="margin:2px 0">${esc(t.persona)} · ogni ${fmt(t.ogni_ore)} h${t.quantita ? ` · ${esc(t.quantita)}` : ''} · ${t.date}/${t.totale} date</div></div>
+        <button class="icon-btn" data-menu="${t.id}" aria-label="Opzioni">⋯</button></div>
+      <div class="barra"><span style="width:${Math.round((t.date / t.totale) * 100)}%"></span></div>
+      ${daFare.map((d) => `<div class="dose-ora ${d.stato}"><div><b>Dose delle ${d.previsto.slice(11, 16)}</b>${d.previsto.slice(0, 10) !== oggiISO() ? ` del ${dataIt(d.previsto.slice(0, 10))}` : ''}
+          <div class="nota" style="margin:0">${d.stato === 'non_confermata' ? 'Non confermata' : d.avvisi ? `${d.avvisi} avvisi inviati` : 'Adesso'}</div></div>
+          <div class="azioni" style="margin:0"><button class="btn piccolo" data-salta="${d.id}">Saltata</button><button class="btn primario piccolo" data-dato="${d.id}">✓ Data</button></div></div>`).join('')}
+      ${t.oggi.length ? `<div class="nota" style="margin:10px 0 4px">Oggi</div><div class="dosi">${t.oggi.map(pillola).join('')}</div>` : ''}
+      ${t.prossima ? `<p class="nota">Prossima: <b>${t.prossima.previsto.slice(0, 10) === oggiISO() ? 'oggi' : dataIt(t.prossima.previsto.slice(0, 10))} alle ${t.prossima.previsto.slice(11, 16)}</b></p>` : ''}
+      ${t.nota ? `<p class="nota">${esc(t.nota)}</p>` : ''}
+    </div>`;
+  };
+  el.innerHTML = `
+    ${attive.length ? attive.map(scheda).join('') : `<div class="vuoto"><div class="grande">⏰</div><p>Nessuna terapia in corso.</p><p>Imposta orari e quantità leggendo la ricetta o il foglietto: all'ora giusta arriva la notifica con «Dato».</p></div>`}
+    <div class="azioni"><button class="btn primario largo" id="btn-terapia">＋ Nuova terapia</button></div>
+    ${finite.length ? `<div class="sezione"><h2>Finite</h2></div><div class="lista">${finite.slice(0, 8).map((t) => `<div class="card riga-semplice"><div><b>${esc(t.farmaco)}</b><div class="nota" style="margin:0">${esc(t.persona)} · dal ${dataIt(t.inizio.slice(0, 10))} · ${t.date}/${t.totale} date${t.non_confermate ? ` · ${t.non_confermate} non confermate` : ''}</div></div><button class="x" data-del="${t.id}" aria-label="Elimina">×</button></div>`).join('')}</div>` : ''}`;
+  $('#btn-terapia').addEventListener('click', formTerapia);
+  const azioneDose = async (id, azione) => {
+    try { await api(`salute/dosi/${id}`, { metodo: 'POST', dati: { azione } }); toast(azione === 'data' ? 'Segnata nel diario' : 'Dose saltata'); saluteTerapie(); } catch (e) { errore(e); }
+  };
+  $$('[data-dato]', el).forEach((b) => b.addEventListener('click', () => azioneDose(b.dataset.dato, 'data')));
+  $$('[data-salta]', el).forEach((b) => b.addEventListener('click', () => azioneDose(b.dataset.salta, 'saltata')));
+  $$('.dose', el).forEach((b) => b.addEventListener('click', () => {
+    if (b.dataset.stato === 'data' || b.dataset.stato === 'annullata') return;
+    if (confirm(`Segnare come data la dose delle ${b.querySelector('b').textContent}?`)) azioneDose(b.dataset.dose, 'data');
+  }));
+  $$('[data-menu]', el).forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Interrompere questa terapia? Le dosi future non verranno più ricordate.')) return;
+    try { await api(`salute/terapie/${b.dataset.menu}/interrompi`, { metodo: 'POST' }); saluteTerapie(); } catch (e) { errore(e); }
+  }));
+  $$('[data-del]', el).forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Eliminare la terapia dallo storico? Il diario resta.')) return;
+    try { await api(`salute/terapie/${b.dataset.del}`, { metodo: 'DELETE' }); saluteTerapie(); } catch (e) { errore(e); }
+  }));
+}
+
+function formTerapia() {
+  const validi = S.salute.farmaci.filter((f) => f.giacenza > 0 && !f.scaduto);
+  foglio.apri(`<h2>Nuova terapia</h2>
+    <form id="ft" autocomplete="off">
+      <label>Per chi?</label>${sceltaPersona(S.salPersona)}
+      <label>Farmaco</label><select name="prodotto_id"><option value="">Altro (scrivo io)</option>${validi.map((f) => `<option value="${f.id}">${esc(f.nome)}</option>`).join('')}</select>
+      <input name="farmaco" placeholder="Nome, se non è in elenco" style="margin-top:8px">
+      <label>Quanto per volta</label><input name="quantita" placeholder="come scritto su ricetta o foglietto, es. 5 ml">
+      <div class="riga"><div><label>Ogni quante ore *</label><input name="ogni_ore" type="number" inputmode="decimal" step="0.5" min="1" max="168" required placeholder="8"></div>
+      <div><label>Per quanti giorni *</label><input name="giorni" type="number" inputmode="numeric" min="1" max="90" required placeholder="6"></div></div>
+      <label>Prima dose *</label><input name="inizio" type="datetime-local" required value="${adessoLocale()}">
+      <label>Nota</label><input name="nota" placeholder="es. a stomaco pieno, prescritta dal pediatra">
+      <div id="ft-anteprima" class="nota"></div>
+      <p class="nota">Orari e quantità li decidi tu, da ricetta o foglietto: l'app li ricorda soltanto. Se nessuno conferma, riavvisa ogni 15 minuti per 3 volte.</p>
+      <div class="azioni"><button type="button" class="btn" data-chiudi>Annulla</button><button class="btn primario">Avvia</button></div>
+    </form>`);
+  const form = $('#ft', foglio.el);
+  const anteprima = () => {
+    const d = Object.fromEntries(new FormData(form));
+    const ogni = parseFloat(String(d.ogni_ore).replace(',', '.')), gg = parseInt(d.giorni, 10);
+    if (!ogni || !gg || !d.inizio) { $('#ft-anteprima').textContent = ''; return; }
+    const t0 = new Date(d.inizio), fine = new Date(t0.getTime() + gg * 86400000), orari = [];
+    for (let t = new Date(t0); t < fine && orari.length < 6; t = new Date(t.getTime() + ogni * 3600000)) orari.push(oraIt(t));
+    const n = Math.ceil((gg * 24) / ogni);
+    $('#ft-anteprima').innerHTML = `<b>${n} dosi</b>: ${orari.join(', ')}${n > 6 ? '…' : ''} · ultima il ${fine.toLocaleDateString('it-IT')}`;
+  };
+  form.addEventListener('input', anteprima);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const dati = Object.fromEntries(new FormData(form));
+    dati.persona = dati.persona || 'Adulto';
+    try { await api('salute/terapie', { metodo: 'POST', dati }); foglio.chiudi(); toast('Terapia avviata'); S.saluteTab = 'terapie'; vistaSalute(); } catch (err) { errore(err); }
+  });
 }
