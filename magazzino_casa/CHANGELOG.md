@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.2.1
+- Farmacie di turno: mostrate tutte le farmacie dei comuni indicati (non solo quelle con turni in calendario).
+
 ## 2.2.0
 - Nuovo magazzino Farmaci e pagina Salute.
 - Scansione del bollino (codice AIC) o ricerca per nome nella banca dati AIFA: principio attivo, forma, ricetta e foglio illustrativo ufficiale scaricato in automatico (si apre alla pagina giusta).
