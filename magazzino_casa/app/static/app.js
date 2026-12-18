@@ -92,11 +92,11 @@ function vai(vista, opz = {}) {
   $$('.tabbar button').forEach((b) => b.classList.toggle('attivo', b.dataset.vista === vista || (vista === 'magazzino' && b.dataset.vista === 'home')));
   window.scrollTo(0, 0);
   ({ home: vistaHome, magazzino: vistaMagazzino, scansiona: vistaScansiona, spesa: vistaSpesa,
-    promemoria: vistaPromemoria, conti: vistaConti, impostazioni: vistaImpostazioni })[vista]();
+    promemoria: vistaPromemoria, conti: vistaConti, impostazioni: vistaImpostazioni, salute: vistaSalute })[vista]();
 }
 $$('.tabbar button').forEach((b) => b.addEventListener('click', () => vai(b.dataset.vista)));
 
-async function caricaStato() { S.stato = await api('stato'); }
+async function caricaStato() { S.stato = await api('stato'); S.persone = S.stato.chi_paga; }
 async function caricaProdotti() { S.prodotti = await api('prodotti'); }
 
 /* ================= HOME ================= */
@@ -144,6 +144,7 @@ async function vistaHome() {
         </div>`).join('') : `<div class="card tutto-ok" style="--c:var(--salvia)"><div class="tipo">Tutto in ordine</div><h3>Niente da fare oggi ✨</h3><ul><li><span>Nessuna scadenza, scorte a posto.</span></li></ul></div>`}
       </div>
       <button class="cucina" id="btn-ricette"><span class="emoji">🍳</span><div>${ricHtml}</div><span class="freccia">›</span></button>
+      <button class="cucina salute" id="btn-salute"><span class="emoji">🩺</span><div><h3>Salute</h3><p>${h.farmaci_scaduti ? `<b>${h.farmaci_scaduti} farmaci scaduti</b> · ` : ''}Sintomi, farmaci di casa, bambini e farmacia di turno</p></div><span class="freccia">›</span></button>
       <div class="sezione"><h2>I tuoi magazzini</h2><span class="nota">${h.totale_prodotti} prodotti</span></div>
       <div class="tessere">${h.magazzini.map((m) => `
         <button class="tessera" style="--c:${m.colore}" data-mag="${m.id}">
@@ -166,6 +167,7 @@ async function vistaHome() {
   $$('[data-mag]', corpo).forEach((b) => b.addEventListener('click', () => { S.filtroMag = 'tutti'; vai('magazzino', { magId: Number(b.dataset.mag) }); }));
   $('#btn-nuovo-mag').addEventListener('click', () => formMagazzino(null));
   $('#btn-ricette').addEventListener('click', apriRicette);
+  $('#btn-salute').addEventListener('click', () => vai('salute'));
   $$('[data-vai]', corpo).forEach((b) => b.addEventListener('click', () => vai(b.dataset.vai)));
   $$('[data-carta]', corpo).forEach((el) => {
     const c = carte[Number(el.dataset.carta)];
@@ -239,6 +241,7 @@ async function vistaMagazzino() {
   $('#main').innerHTML = `<div class="dentro">
     <div class="testata-mag" style="--c:${m.colore}"><div class="ico">${m.icona}</div>
       <div><div class="dati">${prodotti.length} prodotti${nScad ? ` · ${nScad} in scadenza` : ''}${nSotto ? ` · ${nSotto} da comprare` : ''}</div></div></div>
+    ${m.nome === 'Farmaci' ? '<button class="cucina salute" id="btn-vai-salute"><span class="emoji">🩺</span><div><h3>Salute</h3><p>Cerca per sintomo, diario dei bambini, farmacia di turno</p></div><span class="freccia">›</span></button>' : ''}
     <div class="cerca">${ICONA.cerca}<input id="cerca-mag" type="search" placeholder="Cerca in ${esc(m.nome)}…"></div>
     <div class="filtri" id="filtri">
       ${[['tutti', 'Tutti'], ['comprare', 'Da comprare'], ['scadenza', 'In scadenza'], ['finiti', 'Finiti']].map(([k, t]) =>
@@ -260,6 +263,7 @@ async function vistaMagazzino() {
   $('#cerca-mag').addEventListener('input', disegna);
   $('#filtri').addEventListener('click', (e) => { const b = e.target.closest('[data-f]'); if (!b) return; S.filtroMag = b.dataset.f; $$('#filtri button').forEach((x) => x.classList.toggle('attivo', x === b)); disegna(); });
   $('#btn-nuovo').addEventListener('click', () => apriFormProdotto(null, { magazzino_id: m.id }));
+  if ($('#btn-vai-salute')) $('#btn-vai-salute').addEventListener('click', () => vai('salute'));
 }
 
 function ridisegnaVista() {
@@ -332,7 +336,8 @@ function mostraDettaglio(p) {
       <div><b>${p.giorni_rimasti != null ? `${p.giorni_rimasti} giorni` : '—'}</b><span>${p.consumo_giorno ? `${fmt(Math.round(p.consumo_giorno * 7 * 10) / 10)} ${esc(p.unita)}/sett.` : 'durata stimata'}</span></div>
       <div><b>${p.ultimo_prezzo ? euro(p.ultimo_prezzo) : '—'}</b><span>${p.buon_prezzo ? '✓ buon prezzo' : 'ultimo prezzo'}</span></div>
     </div>
-    ${p.consumo_giorno == null && p.giacenza > 0 ? '<p class="nota" style="text-align:center">La durata si calcola da sola dopo qualche giorno d\'uso.</p>' : ''}
+    ${p.consumo_giorno == null && p.giacenza > 0 && p.magazzino !== 'Farmaci' ? '<p class="nota" style="text-align:center">La durata si calcola da sola dopo qualche giorno d\'uso.</p>' : ''}
+    ${p.magazzino === 'Farmaci' ? '<div id="d-farmaco" style="margin-top:12px"></div>' : ''}
     <div class="azioni">
       <button class="btn primario" id="d-carica">Carica</button>
       <button class="btn" id="d-scarica">Usa</button>
@@ -362,6 +367,7 @@ function mostraDettaglio(p) {
 
   const el = foglio.el;
   const ricarica = (n) => mostraDettaglio(n);
+  if ($('#d-farmaco', el)) sezioneFarmaco(p, $('#d-farmaco', el));
   $$('[data-mov]', el).forEach((b) => b.addEventListener('click', async () => {
     vibra();
     try { ricarica(await api(`prodotti/${p.id}/movimento`, { metodo: 'POST', dati: { tipo: b.dataset.mov, quantita: 1 } })); } catch (e) { errore(e); }
@@ -432,7 +438,7 @@ function sceltaMagazzino(selezionato) {
 function apriFormProdotto(p, { barcode = '', suggerimento = null, nome = '', magazzino_id = null, dopo } = {}) {
   const nuovo = !p;
   const v = p || { nome: suggerimento?.nome || nome, marca: suggerimento?.marca || '', magazzino_id: suggerimento?.magazzino_id || magazzino_id || (S.vista === 'magazzino' ? S.magId : null),
-    unita: 'pz', scorta_min: 1, barcode, foto: suggerimento?.foto || '' };
+    unita: suggerimento?.unita || 'pz', scorta_min: suggerimento?.farmaco ? 0 : 1, barcode, foto: suggerimento?.foto || '' };
   const unita = ['pz', 'conf', 'bottiglie', 'scatolette', 'sacchi', 'rotoli', 'kg', 'g', 'l', 'ml'];
   foglio.apri(`
     <h2>${nuovo ? 'Nuovo prodotto' : 'Modifica prodotto'}</h2>
@@ -457,6 +463,8 @@ function apriFormProdotto(p, { barcode = '', suggerimento = null, nome = '', mag
         <div><label>Codice a barre</label><input name="barcode" inputmode="numeric" value="${esc(v.barcode || '')}"></div>
       </div>
       <input type="hidden" name="asin" value="${esc(v.asin || '')}">
+      ${nuovo ? `<input type="hidden" name="farmaco" value="${esc(suggerimento?.farmaco ? JSON.stringify(suggerimento.farmaco) : '')}">
+      <div id="fp-aifa" class="nota" ${magById(Number(v.magazzino_id))?.nome === 'Farmaci' ? '' : 'hidden'}>${suggerimento?.farmaco ? `💊 ${esc(suggerimento.farmaco.principio_attivo)} · AIC ${esc(suggerimento.farmaco.aic)}` : '<button type="button" class="btn piccolo" id="fp-cerca-aifa">🔎 Cerca nella banca dati AIFA</button> per avere il foglietto'}</div>` : ''}
       <label>Note</label><textarea name="note" rows="2">${esc(v.note || '')}</textarea>
       <input type="hidden" name="foto" value="${esc(v.foto || '')}">
       <div class="azioni">
@@ -466,6 +474,16 @@ function apriFormProdotto(p, { barcode = '', suggerimento = null, nome = '', mag
     </form>`);
   const form = $('#fp', foglio.el);
   if (nuovo && !v.nome) setTimeout(() => form.nome.focus(), 200);
+  const aifaBox = $('#fp-aifa', foglio.el);
+  if (aifaBox) {
+    form.addEventListener('change', (e) => { if (e.target.name === 'magazzino_id') aifaBox.hidden = magById(Number(e.target.value))?.nome !== 'Farmaci'; });
+    aifaBox.addEventListener('click', (e) => {
+      if (!e.target.closest('#fp-cerca-aifa')) return;
+      const stato = Object.fromEntries(new FormData(form));
+      cercaAifa(stato.nome, (info) => apriFormProdotto(null, { barcode: info.aic, dopo,
+        suggerimento: { nome: info.nome_breve, fonte: 'banca dati AIFA', magazzino_id: Number(stato.magazzino_id) || null, farmaco: info, unita: 'conf' } }));
+    });
+  }
   form.link_amazon.addEventListener('change', () => {
     const m = form.link_amazon.value.match(/(?:\/dp\/|\/gp\/product\/|\/gp\/aw\/d\/)([A-Z0-9]{10})/i);
     form.asin.value = m ? m[1].toUpperCase() : '';
@@ -474,6 +492,7 @@ function apriFormProdotto(p, { barcode = '', suggerimento = null, nome = '', mag
     e.preventDefault();
     const dati = Object.fromEntries(new FormData(form));
     if (!dati.magazzino_id) dati.magazzino_id = '';
+    if (dati.farmaco) { try { dati.farmaco = JSON.parse(dati.farmaco); } catch (_) { delete dati.farmaco; } } else delete dati.farmaco;
     try {
       const salvato = nuovo ? await api('prodotti', { metodo: 'POST', dati }) : await api(`prodotti/${p.id}`, { metodo: 'PUT', dati });
       toast('Salvato');
@@ -797,48 +816,340 @@ async function formPromemoria(r) {
   }
 }
 
-/* ================= conti ================= */
+/* ================= conti di casa ================= */
 const MESI = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+const MESI_LUNGHI = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+const meseOggi = () => oggiISO().slice(0, 7);
+const spostaMese = (m, d) => { const x = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1 + d, 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`; };
+const nomeMese = (m) => `${MESI_LUNGHI[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`;
+S.contiTab = 'mese'; S.contiMese = meseOggi(); S.contiFiltro = null; S.categorie = null;
+
+function descrizioneBreve(d) {
+  let t = String(d || '').replace(/\s+/g, ' ').trim();
+  let m;
+  if ((m = t.match(/BONIFICO A ?Fav: ?(.+?) IBAN/i))) return `Bonifico a ${m[1].replace(/\s+/g, ' ')}`;
+  if ((m = t.match(/S\.D\.D\. CRED\. ?(.+?) ID\.MANDATO/i))) return `Addebito ${m[1].trim()}`;
+  if ((m = t.match(/Ord: ?(.+?)(?: Stipendio| ID Pag|$)/i)) && /EMOLUMENTI/i.test(t)) return `Stipendio – ${m[1].split(' DI ')[0]}`;
+  if (/PRELEVAMENTO/i.test(t)) return 'Prelievo bancomat';
+  if (/ADDEBITO NEXI/i.test(t)) return 'Addebito carta Nexi';
+  if (/DELEGA UNIFICATA F24/i.test(t)) return 'F24';
+  return t.replace(/\b\w{6,}\d{4,}\w*\b/g, '').replace(/\s+/g, ' ').slice(0, 60).trim();
+}
+const contata = (x) => !(x.entrata || x.esclusa || x.cat_esclusa || x.doppione_di);
+
+function leggiFile(file) {
+  return new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ko(new Error('File non leggibile')); r.readAsDataURL(file); });
+}
+
+async function caricaCategorie(forza = false) { if (!S.categorie || forza) S.categorie = await api('spese/categorie'); return S.categorie; }
+
 async function vistaConti() {
-  intestazione({ titolo: 'Conti di casa', sopra: 'Spesa per magazzino' });
-  let d;
-  try { d = await api('statistiche'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
-  const oggi = new Date();
-  const mesi = [];
-  for (let i = 5; i >= 0; i--) { const x = new Date(oggi.getFullYear(), oggi.getMonth() - i, 1); mesi.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`); }
-  const meseOra = mesi[5];
-  const nomi = [...new Set(d.righe.map((r) => r.magazzino))];
-  const colore = Object.fromEntries(d.righe.map((r) => [r.magazzino, r.colore]));
-  const tot = (m) => d.righe.filter((r) => r.mese === m).reduce((a, r) => a + r.totale, 0);
-  const max = Math.max(1, ...mesi.map(tot));
-  const W = 340, H = 200, bw = 34, gap = (W - 20 - bw * 6) / 5;
-  const barre = mesi.map((m, i) => {
-    let y = H - 24; const x = 10 + i * (bw + gap);
-    const pezzi = nomi.map((n) => {
-      const v = d.righe.find((r) => r.mese === m && r.magazzino === n)?.totale || 0;
-      const h = (v / max) * (H - 50); y -= h;
-      return h > 0 ? `<rect x="${x}" y="${y.toFixed(1)}" width="${bw}" height="${h.toFixed(1)}" fill="${colore[n]}" rx="3"/>` : '';
-    }).join('');
-    const t = tot(m);
-    return `${pezzi}<text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--tenue)">${MESI[Number(m.slice(5)) - 1]}</text>
-      ${t ? `<text x="${x + bw / 2}" y="${(y - 5).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--ink)">${Math.round(t)}</text>` : ''}`;
-  }).join('');
-  const questo = d.righe.filter((r) => r.mese === meseOra).sort((a, b) => b.totale - a.totale);
-  const stimati = questo.reduce((a, r) => a + r.stimati, 0);
-  const totMese = tot(meseOra), totPrima = tot(mesi[4]);
+  intestazione({ titolo: 'Conti di casa', sopra: 'Spese, bollette ed energia' });
   $('#main').innerHTML = `<div class="dentro">
-    <div class="card">
-      <div class="nota" style="margin:0">${MESI[oggi.getMonth()]} ${oggi.getFullYear()}</div>
-      <div class="totale-grande">${euro(totMese)}</div>
-      ${totPrima ? `<div class="nota">${totMese >= totPrima ? '▲' : '▼'} ${euro(Math.abs(totMese - totPrima), 0)} rispetto al mese scorso</div>` : ''}
+    <div class="filtri" id="conti-tab" style="margin-top:0">
+      ${[['mese', 'Mese'], ['movimenti', 'Movimenti'], ['ricorrenti', 'Ricorrenti'], ['energia', 'Energia'], ['altro', '730 e budget']].map(([k, t]) =>
+        `<button data-t="${k}" class="${S.contiTab === k ? 'attivo' : ''}">${t}</button>`).join('')}
     </div>
-    <div class="sezione"><h2>Ultimi 6 mesi</h2></div>
-    <div class="card">${d.righe.length ? `<svg class="grafico" viewBox="0 0 ${W} ${H}">${barre}</svg>
-      <div class="legenda">${nomi.map((n) => `<span><i style="background:${colore[n]}"></i>${esc(n)}</span>`).join('')}</div>`
-      : '<div class="vuoto">Ancora nessun acquisto con prezzo.<br>Quando carichi un prodotto, scrivi il <b>prezzo</b>: qui vedrai quanto spendete.</div>'}</div>
-    ${questo.length ? `<div class="sezione"><h2>Questo mese</h2></div><div class="card" style="padding:6px 14px"><table class="tabella">${questo.map((r) => `<tr><td>${r.icona} ${esc(r.magazzino)}</td><td class="nota">${r.acquisti} acquisti</td><td><b>${euro(r.totale)}</b></td></tr>`).join('')}</table></div>
-      ${stimati ? `<p class="nota">${stimati} acquisti senza prezzo sono stimati con l'ultimo prezzo noto.</p>` : ''}` : ''}
-  </div>`;
+    <div id="conti-corpo"><div class="vuoto">Carico…</div></div>
+    <button class="fab" id="btn-spesa">＋ Spesa</button></div>`;
+  $('#conti-tab').addEventListener('click', (e) => { const b = e.target.closest('[data-t]'); if (!b) return; S.contiTab = b.dataset.t; if (b.dataset.t !== 'movimenti') S.contiFiltro = null; vistaConti(); });
+  $('#btn-spesa').addEventListener('click', () => menuAggiungiSpesa());
+  try {
+    await caricaCategorie();
+    await ({ mese: contiMese, movimenti: contiMovimenti, ricorrenti: contiRicorrenti, energia: contiEnergia, altro: contiAltro })[S.contiTab]();
+  } catch (e) { $('#conti-corpo').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; }
+}
+
+function navMese() {
+  return `<div class="nav-mese"><button class="icon-btn" data-m="-1" aria-label="Mese prima">‹</button><b>${nomeMese(S.contiMese)}</b>
+    <button class="icon-btn" data-m="1" aria-label="Mese dopo" ${S.contiMese >= meseOggi() ? 'disabled' : ''}>›</button></div>`;
+}
+function legaNavMese(el) {
+  $$('[data-m]', el).forEach((b) => b.addEventListener('click', () => { S.contiMese = spostaMese(S.contiMese, Number(b.dataset.m)); vistaConti(); }));
+}
+
+async function contiMese() {
+  const r = await api(`spese/riepilogo?mese=${S.contiMese}`);
+  const el = $('#conti-corpo');
+  const prec = r.andamento.find((a) => a.mese === spostaMese(S.contiMese, -1));
+  const diff = prec && prec.totale ? r.totale - prec.totale : null;
+  const max = Math.max(1, ...r.andamento.map((a) => Math.max(a.totale, a.entrate || 0)));
+  const W = 340, H = 150, bw = 20, gap = (W - 10 - bw * 12) / 11;
+  const barre = r.andamento.map((a, i) => {
+    const h = (a.totale / max) * (H - 36); const x = 5 + i * (bw + gap); const sel = a.mese === S.contiMese;
+    const he = ((a.entrate || 0) / max) * (H - 36);
+    return `<rect x="${x}" y="${H - 20 - h}" width="${bw}" height="${Math.max(h, 1)}" rx="4" fill="${sel ? 'var(--terracotta)' : 'var(--miele)'}" opacity="${sel ? 1 : .55}" data-mese="${a.mese}" style="cursor:pointer"/>
+      ${a.entrate ? `<rect x="${x - 2}" y="${(H - 20 - he).toFixed(1)}" width="${bw + 4}" height="3" rx="1.5" fill="var(--salvia-scura)"/>` : ''}
+      <text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle" font-size="10" fill="var(--tenue)">${MESI[Number(a.mese.slice(5)) - 1][0].toUpperCase()}</text>`;
+  }).join('');
+  const s = r.saldo;
+  let saldoTxt = '';
+  if (s && Math.abs(s.differenza) >= 1) {
+    const [a, b] = s.persone; const deve = s.differenza > 0 ? b : a; const avere = s.differenza > 0 ? a : b;
+    saldoTxt = `<b>${esc(deve)}</b> deve <b>${euro(Math.abs(s.differenza))}</b> a <b>${esc(avere)}</b>`;
+  } else if (s) saldoTxt = 'Siete in pari 🤝';
+  el.innerHTML = `
+    ${navMese()}
+    <div class="card">
+      <div class="nota" style="margin:0">Uscite</div>
+      <div class="totale-grande">${euro(r.totale)}</div>
+      ${diff != null ? `<div class="nota">${diff >= 0 ? '▲' : '▼'} ${euro(Math.abs(diff), 0)} rispetto a ${MESI_LUNGHI[Number(prec.mese.slice(5)) - 1]}</div>` : ''}
+      <div class="chips" style="margin-top:8px">${Object.entries(r.per_persona).map(([p, v]) => `<span class="chip salvia">${esc(p)} ${euro(v, 0)}</span>`).join('')}</div>
+    </div>
+    ${r.entrate ? `<div class="mini-stat" style="margin-top:12px">
+      <div class="card"><div class="val" style="color:var(--salvia-scura)">${euro(r.entrate, 0)}</div><div class="lab">entrate</div>
+        <div class="chips">${r.entrate_categorie.map((c) => `<span class="chip salvia" data-ent="${c.categoria_id}">${c.icona} ${esc(c.categoria)} ${euro(c.totale, 0)}</span>`).join('')}</div></div>
+      <div class="card"><div class="val" style="color:${r.risparmio >= 0 ? 'var(--salvia-scura)' : 'var(--terracotta)'}">${r.risparmio >= 0 ? '' : '−'}${euro(Math.abs(r.risparmio), 0)}</div>
+        <div class="lab">${r.risparmio >= 0 ? 'messi da parte' : 'più delle entrate'}</div>
+        <div class="chips">${Object.entries(r.entrate_persona).map(([p, v]) => `<span class="chip cielo">${esc(p)} +${euro(v, 0)}</span>`).join('')}</div></div>
+    </div>` : ''}
+    ${r.da_controllare ? `<button class="card avviso-riga" id="vai-controllo"><span>❓</span><div><b>${r.da_controllare === 1 ? '1 spesa da controllare' : `${r.da_controllare} spese da controllare`}</b><div class="nota" style="margin:0">Scegli la categoria: l'app la ricorderà</div></div><span class="freccia">›</span></button>` : ''}
+    <div class="sezione"><h2>Per categoria</h2></div>
+    <div class="card" style="padding:6px 14px">${r.categorie.length ? r.categorie.map((c) => {
+      const perc = c.budget ? Math.min(100, (c.totale / c.budget) * 100) : (c.totale / r.totale) * 100;
+      const stato = c.budget ? (c.totale > c.budget ? 'bassa' : c.totale > c.budget * 0.8 ? 'media' : '') : '';
+      return `<div class="riga-cat" data-cat="${c.categoria_id}">
+        <span class="ico-cat" style="background:color-mix(in srgb, ${c.colore} 25%, transparent)">${c.icona}</span>
+        <div class="info"><div class="testa-cat"><span>${esc(c.categoria)}</span><b>${euro(c.totale)}</b></div>
+          <div class="barra ${stato}"><i style="width:${perc.toFixed(1)}%;${stato ? '' : `background:${c.colore}`}"></i></div>
+          ${c.budget ? `<div class="nota" style="margin:3px 0 0">budget ${euro(c.budget, 0)} · ${Math.round((c.totale / c.budget) * 100)}%</div>` : ''}</div></div>`;
+    }).join('') : '<div class="vuoto">Nessuna spesa in questo mese.<br>Importa un estratto conto o aggiungi una spesa.</div>'}</div>
+    <div class="sezione"><h2>Ultimi 12 mesi</h2></div>
+    <div class="card"><svg class="grafico" viewBox="0 0 ${W} ${H}" style="height:150px">${barre}</svg>
+      <div class="legenda"><span><i style="background:var(--miele)"></i>uscite</span><span><i style="background:var(--salvia-scura);height:3px"></i>entrate</span></div></div>
+    ${saldoTxt ? `<div class="sezione"><h2>Tra voi</h2></div><div class="card"><div style="font-size:17px">${saldoTxt}</div>
+      <div class="nota">Ultimi 12 mesi: spese comuni divise a metà, più i giroconti tra voi. Conta solo gli estratti importati.</div></div>` : ''}
+    <div class="azioni"><button class="btn" id="b-importa">📄 Importa estratto</button><button class="btn" id="b-foto">📷 Scontrino</button></div>`;
+  legaNavMese(el);
+  $$('[data-mese]', el).forEach((b) => b.addEventListener('click', () => { S.contiMese = b.dataset.mese; vistaConti(); }));
+  $$('[data-cat], [data-ent]', el).forEach((b) => b.addEventListener('click', () => { S.contiTab = 'movimenti'; S.contiFiltro = Number(b.dataset.cat || b.dataset.ent); vistaConti(); }));
+  const vc = $('#vai-controllo', el); if (vc) vc.addEventListener('click', () => { S.contiTab = 'movimenti'; S.contiFiltro = 'controllo'; vistaConti(); });
+  $('#b-importa', el).addEventListener('click', importaEstratto);
+  $('#b-foto', el).addEventListener('click', fotoScontrino);
+}
+
+async function contiMovimenti() {
+  const f = S.contiFiltro;
+  const q = f === 'controllo' ? 'da_controllare=1' : `mese=${S.contiMese}${f ? `&categoria=${f}` : ''}`;
+  const lista = await api(`spese?${q}`);
+  const cat = f && f !== 'controllo' ? S.categorie.find((c) => c.id === f) : null;
+  const el = $('#conti-corpo');
+  const perGiorno = {};
+  lista.forEach((x) => (perGiorno[x.data] = perGiorno[x.data] || []).push(x));
+  el.innerHTML = `
+    ${f === 'controllo' ? '' : navMese()}
+    ${f ? `<div class="chips" style="margin-bottom:10px"><span class="chip ${f === 'controllo' ? 'rosso' : 'salvia'}">${f === 'controllo' ? '❓ Da controllare' : `${cat?.icona || ''} ${esc(cat?.nome || '')}`}</span>
+      <button class="btn piccolo" id="togli-filtro">✕ Tutte</button></div>` : ''}
+    ${lista.length ? Object.entries(perGiorno).map(([g, xs]) => `
+      <div class="sezione" style="margin:16px 4px 6px"><span class="nota" style="margin:0;text-transform:capitalize">${new Date(g + 'T00:00:00').toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' })}</span></div>
+      <div class="card" style="padding:4px 12px">${xs.map((x) => `
+        <div class="mov ${contata(x) || (x.entrata && x.cat_tipo === 'entrata' && !x.doppione_di) ? '' : 'spenta'}" data-spesa="${x.id}">
+          <span class="ico-cat" style="background:color-mix(in srgb, ${x.colore || '#b8b2a7'} 25%, transparent)">${x.icona || '📎'}</span>
+          <div class="info"><div class="nome">${esc(descrizioneBreve(x.descrizione))}</div>
+            <div class="nota" style="margin:0">${esc(x.categoria || '')}${x.chi ? ` · ${esc(x.chi)}` : ''}${x.doppione_di ? ' · già contata' : x.esclusa ? ' · non contata' : ''}${x.detraibile_eff ? ' · 730' : ''}</div></div>
+          <b class="${x.entrata ? 'entrata' : ''}">${x.entrata ? '+' : ''}${euro(x.importo)}</b>
+        </div>`).join('')}</div>`).join('')
+      : '<div class="vuoto"><div class="grande">🧾</div>Nessun movimento.</div>'}`;
+  if (f !== 'controllo') legaNavMese(el);
+  const tf = $('#togli-filtro', el); if (tf) tf.addEventListener('click', () => { S.contiFiltro = null; vistaConti(); });
+  $$('[data-spesa]', el).forEach((r) => r.addEventListener('click', () => formSpesa(lista.find((x) => x.id === Number(r.dataset.spesa)))));
+}
+
+function sceltaCategoria(selezionata, entrata = false) {
+  return `<div class="griglia-cat">${S.categorie.filter((c) => c.nome !== 'Carta di credito' && ((c.tipo === 'entrata') === entrata || c.nome === 'Trasferimenti tra noi')).map((c) =>
+    `<label><input type="radio" name="categoria_id" value="${c.id}" ${c.id === selezionata ? 'checked' : ''}><span>${c.icona}<small>${esc(c.nome)}</small></span></label>`).join('')}</div>`;
+}
+
+function formSpesa(x) {
+  const nuova = !x;
+  const v = x || { data: oggiISO(), importo: '', descrizione: '', categoria_id: null, chi: S.persone?.[0] || '' };
+  const persone = S.persone || ['Io'];
+  foglio.apri(`
+    <h2>${nuova ? 'Nuova spesa' : 'Spesa'}</h2>
+    ${x ? `<p class="nota">${esc(x.descrizione)}</p>` : ''}
+    <div class="riga">
+      <div><label>Importo €</label><input id="sp-imp" type="number" inputmode="decimal" step="0.01" min="0" value="${v.importo}" style="font:650 24px var(--serif)"></div>
+      <div><label>Data</label><input id="sp-data" type="date" value="${v.data}"></div>
+    </div>
+    <label>Descrizione</label><input id="sp-desc" value="${esc(nuova ? '' : descrizioneBreve(v.descrizione))}" placeholder="es. Divano IKEA">
+    ${nuova ? `<div class="modi" id="sp-tipo" style="margin:14px 0 0"><button type="button" class="attivo" data-e="0">Uscita</button><button type="button" data-e="1">Entrata</button></div>` : ''}
+    <label>Categoria</label><div id="sp-cat">${sceltaCategoria(v.categoria_id, !!v.entrata)}</div>
+    <label id="sp-chi-lab">${v.entrata ? 'Di chi' : 'Chi ha pagato'}</label><div class="modi" id="sp-chi" style="margin:0">${persone.map((p) => `<button type="button" class="${p === v.chi ? 'attivo' : ''}">${esc(p)}</button>`).join('')}</div>
+    <div class="interruttore"><span>Detraibile nel 730</span><input type="checkbox" id="sp-detr" ${v.detraibile_eff ? 'checked' : ''}></div>
+    ${!nuova ? `<div class="interruttore"><span>Non contarla nei totali</span><input type="checkbox" id="sp-escl" ${v.esclusa ? 'checked' : ''}></div>` : ''}
+    <div class="azioni">${nuova ? '<button class="btn" data-chiudi>Annulla</button>' : '<button class="btn rosso" id="sp-del">Elimina</button>'}<button class="btn primario" id="sp-ok">Salva</button></div>`);
+  const el = foglio.el;
+  let chi = v.chi;
+  let entrata = !!v.entrata;
+  const tipo = $('#sp-tipo', el);
+  if (tipo) tipo.addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; entrata = b.dataset.e === '1';
+    $$('#sp-tipo button', el).forEach((y) => y.classList.toggle('attivo', y === b)); $('#sp-cat', el).innerHTML = sceltaCategoria(null, entrata);
+    $('#sp-chi-lab', el).textContent = entrata ? 'Di chi' : 'Chi ha pagato'; });
+  $('#sp-chi', el).addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; chi = b.textContent; $$('#sp-chi button', el).forEach((y) => y.classList.toggle('attivo', y === b)); });
+  if (nuova) setTimeout(() => $('#sp-imp', el).focus(), 200);
+  $('#sp-ok', el).addEventListener('click', async () => {
+    const cat = $('input[name=categoria_id]:checked', el)?.value || '';
+    const dati = { importo: $('#sp-imp', el).value, data: $('#sp-data', el).value, categoria_id: cat, chi, detraibile: $('#sp-detr', el).checked };
+    if (nuova || $('#sp-desc', el).value !== descrizioneBreve(v.descrizione)) dati.descrizione = $('#sp-desc', el).value;
+    if (nuova) dati.entrata = entrata;
+    if (!nuova) dati.esclusa = $('#sp-escl', el).checked;
+    try {
+      if (nuova) { await api('spese', { metodo: 'POST', dati }); toast('Spesa aggiunta'); }
+      else {
+        const r = await api(`spese/${x.id}`, { metodo: 'PUT', dati });
+        toast(r.applicate ? `Salvato. Ho sistemato anche altre ${r.applicate} spese simili` : 'Salvato');
+      }
+      foglio.chiudi(); vistaConti();
+    } catch (e) { errore(e); }
+  });
+  const del = $('#sp-del', el);
+  if (del) del.addEventListener('click', async () => { if (!confirm('Eliminare questa spesa?')) return; try { await api(`spese/${x.id}`, { metodo: 'DELETE' }); foglio.chiudi(); vistaConti(); } catch (e) { errore(e); } });
+}
+
+function menuAggiungiSpesa() {
+  foglio.apri(`<h2>Aggiungi</h2>
+    <div class="lista" style="margin-top:12px">
+      <button class="card avviso-riga" id="ag-man"><span>✍️</span><div><b>Spesa a mano</b><div class="nota" style="margin:0">Importo, categoria e chi ha pagato</div></div></button>
+      <button class="card avviso-riga" id="ag-foto"><span>📷</span><div><b>Foto di scontrino o fattura</b><div class="nota" style="margin:0">La legge l'assistente AI</div></div></button>
+      <button class="card avviso-riga" id="ag-imp"><span>📄</span><div><b>Estratto conto o carta (PDF)</b><div class="nota" style="margin:0">Cassa Rurale e Nexi, di chiunque in famiglia</div></div></button>
+    </div>`);
+  $('#ag-man').addEventListener('click', () => formSpesa(null));
+  $('#ag-foto').addEventListener('click', () => { foglio.chiudi(); fotoScontrino(); });
+  $('#ag-imp').addEventListener('click', () => { foglio.chiudi(); importaEstratto(); });
+}
+
+function scegliFile(accept, capture = false) {
+  return new Promise((ok) => {
+    const i = document.createElement('input'); i.type = 'file'; i.accept = accept; if (capture) i.capture = 'environment';
+    i.onchange = () => ok(i.files[0] || null); i.click();
+  });
+}
+
+async function importaEstratto() {
+  const f = await scegliFile('application/pdf');
+  if (!f) return;
+  foglio.apri(`<h2>Importo l'estratto…</h2><div class="caricamento"><div class="pentola">📄</div><div>${esc(f.name)}</div></div>`);
+  try {
+    const r = await api('spese/importa', { metodo: 'POST', dati: { dati: await leggiFile(f) } });
+    foglio.el.innerHTML = `<h2>Fatto ✓</h2><div class="card"><p style="margin:0"><b>${r.nuovi}</b> movimenti nuovi${r.doppi ? `, ${r.doppi} già presenti` : ''}.</p>
+      <p class="nota">${r.tipo === 'nexi' ? 'Carta Nexi' : 'Conto Cassa Rurale'} di <b>${esc(r.chi || '—')}</b></p></div>
+      <div class="azioni"><button class="btn primario" id="imp-ok">Vedi i movimenti</button></div>`;
+    $('#imp-ok').addEventListener('click', () => { foglio.chiudi(); S.contiTab = 'mese'; vistaConti(); });
+  } catch (e) { foglio.el.innerHTML = `<h2>Non ci sono riuscito</h2><div class="vuoto">${esc(e.message)}</div>`; }
+}
+
+async function fotoScontrino() {
+  const f = await scegliFile('image/*,application/pdf', true);
+  if (!f) return;
+  foglio.apri(`<h2>Leggo lo scontrino…</h2><div class="caricamento"><div class="pentola">🧾</div><div>Un attimo</div></div>`);
+  try {
+    const dati = f.type === 'application/pdf' ? await leggiFile(f) : await riduciFoto(f, 1600);
+    const x = await api('spese/scontrino', { metodo: 'POST', dati: { dati } });
+    toast(`Letto: ${euro(x.importo)}`);
+    formSpesa(x);
+  } catch (e) { foglio.el.innerHTML = `<h2>Non ci sono riuscito</h2><div class="vuoto">${esc(e.message)}</div>`; }
+}
+
+async function contiRicorrenti() {
+  const r = await api('spese/ricorrenti');
+  const el = $('#conti-corpo');
+  el.innerHTML = `
+    <div class="lista">${r.ricorrenti.length ? r.ricorrenti.map((x) => `
+      <div class="card prom" data-ric="${x.id}">
+        <div class="ico-cat" style="width:46px;height:46px;font-size:22px">${x.icona || '🔁'}</div>
+        <div class="info"><div class="nome">${esc(x.nome)}</div>
+          <div class="nota" style="margin:2px 0 0">${x.importo ? euro(x.importo) + ' · ' : ''}ogni ${x.ogni_mesi === 1 ? 'mese' : x.ogni_mesi === 12 ? 'anno' : x.ogni_mesi + ' mesi'}${x.prossima ? ` · prossimo ${dataIt(x.prossima, true)}` : ''}</div></div>
+        ${x.giorni != null && x.giorni <= x.avviso_giorni ? `<span class="chip miele">${x.giorni <= 0 ? 'oggi' : `tra ${x.giorni} gg`}</span>` : ''}
+      </div>`).join('') : '<div class="vuoto"><div class="grande">🔁</div>Nessuna spesa ricorrente.<br>Aggiungi assicurazioni, abbonamenti e rinnovi: ti avviso prima.</div>'}</div>
+    ${r.suggeriti.length ? `<div class="sezione"><h2>Suggerite</h2><span class="nota">trovate negli estratti</span></div>
+      <div class="lista">${r.suggeriti.map((s, i) => `<div class="card voce"><div class="testo">${esc(s.nome)}<div class="nota" style="margin:0">${euro(s.importo)} · ${s.volte} volte · ${esc(s.categoria || '')}</div></div><button class="btn piccolo primario" data-sug="${i}">＋</button></div>`).join('')}</div>` : ''}
+    <div class="azioni"><button class="btn largo" id="ric-nuova">＋ Spesa ricorrente</button></div>`;
+  $$('[data-ric]', el).forEach((c) => c.addEventListener('click', () => formRicorrente(r.ricorrenti.find((x) => x.id === Number(c.dataset.ric)))));
+  $$('[data-sug]', el).forEach((b) => b.addEventListener('click', () => { const s = r.suggeriti[Number(b.dataset.sug)]; formRicorrente({ nome: s.nome, importo: s.importo, ogni_mesi: 1, parole: s.parole, categoria_id: s.categoria_id, avviso_giorni: 5 }, true); }));
+  $('#ric-nuova', el).addEventListener('click', () => formRicorrente(null));
+}
+
+function formRicorrente(x, daSuggerimento = false) {
+  const nuova = !x?.id;
+  const v = x || { nome: '', importo: '', ogni_mesi: 12, prossima: '', parole: '', categoria_id: null, avviso_giorni: 15, nota: '' };
+  foglio.apri(`
+    <h2>${nuova ? 'Spesa ricorrente' : esc(v.nome)}</h2>
+    <label>Nome</label><input id="rc-nome" value="${esc(v.nome)}" placeholder="es. Assicurazione Kia">
+    <div class="riga">
+      <div><label>Importo €</label><input id="rc-imp" type="number" inputmode="decimal" step="0.01" value="${v.importo ?? ''}"></div>
+      <div><label>Ogni</label><select id="rc-ogni">${[[1, 'mese'], [2, '2 mesi'], [3, '3 mesi'], [6, '6 mesi'], [12, 'anno']].map(([n, t]) => `<option value="${n}" ${Number(v.ogni_mesi) === n ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+    </div>
+    <div class="riga">
+      <div><label>Prossimo addebito</label><input id="rc-pross" type="date" value="${esc(v.prossima || '')}"></div>
+      <div><label>Avvisami giorni prima</label><input id="rc-avv" type="number" inputmode="numeric" min="0" value="${v.avviso_giorni ?? 7}"></div>
+    </div>
+    <label>Riconoscila negli estratti (parole)</label><input id="rc-par" value="${esc(v.parole || '')}" placeholder="es. unipol">
+    <p class="nota">Quando la trovo in un estratto, sposto da sola la data del prossimo addebito.</p>
+    <label>Categoria</label>${sceltaCategoria(v.categoria_id)}
+    <div class="azioni">${nuova ? '<button class="btn" data-chiudi>Annulla</button>' : '<button class="btn rosso" id="rc-del">Elimina</button>'}<button class="btn primario" id="rc-ok">Salva</button></div>`);
+  const el = foglio.el;
+  $('#rc-ok', el).addEventListener('click', async () => {
+    const dati = { nome: $('#rc-nome', el).value, importo: $('#rc-imp', el).value, ogni_mesi: $('#rc-ogni', el).value, prossima: $('#rc-pross', el).value,
+      avviso_giorni: $('#rc-avv', el).value, parole: $('#rc-par', el).value, categoria_id: $('input[name=categoria_id]:checked', el)?.value || '' };
+    try { await api(nuova ? 'spese/ricorrenti' : `spese/ricorrenti/${x.id}`, { metodo: nuova ? 'POST' : 'PUT', dati }); toast('Salvato'); foglio.chiudi(); vistaConti(); } catch (e) { errore(e); }
+  });
+  const del = $('#rc-del', el);
+  if (del) del.addEventListener('click', async () => { if (!confirm(`Eliminare «${v.nome}»?`)) return; try { await api(`spese/ricorrenti/${x.id}`, { metodo: 'DELETE' }); foglio.chiudi(); vistaConti(); } catch (e) { errore(e); } });
+}
+
+async function contiEnergia() {
+  const e = await api(`spese/energia?mese=${S.contiMese}`);
+  const el = $('#conti-corpo');
+  const kwh = (v) => (v == null ? '—' : `${fmt(Math.round(v))} kWh`);
+  const fv = e.fotovoltaico, au = e.auto;
+  const mancano = Object.entries(e.configurato).filter(([, v]) => !v).length;
+  el.innerHTML = `
+    ${navMese()}
+    <div class="sezione" style="margin-top:6px"><h2>☀️ Fotovoltaico</h2></div>
+    <div class="card"><div class="info-box" style="margin:0">
+      <div><b>${kwh(fv.produzione)}</b><span>prodotti</span></div><div><b>${kwh(fv.autoconsumo)}</b><span>usati in casa</span></div><div><b>${fv.risparmio != null ? euro(fv.risparmio, 0) : '—'}</b><span>risparmiati</span></div></div>
+      <div class="nota">Prelevati dalla rete: ${kwh(fv.prelievo)} · immessi: ${kwh(fv.immissione)}${e.prezzo_kwh ? ` · energia a ${euro(e.prezzo_kwh, 3)}/kWh` : ''}</div></div>
+    <div class="sezione"><h2>🚗 Auto</h2></div>
+    <div class="card"><div class="info-box" style="margin:0">
+      <div><b>${au.totale ? euro(au.totale, 0) : '—'}</b><span>costo del mese</span></div><div><b>${kwh(au.ricarica_kwh)}</b><span>ricaricati a casa</span></div><div><b>${au.al_km ? euro(au.al_km, 3) : '—'}</b><span>al km</span></div></div>
+      <div class="nota">Ricariche a casa ${au.costo_ricarica != null ? euro(au.costo_ricarica) : '—'} + pedaggi, parcheggi e altre spese auto ${euro(au.altre_spese)}${au.km ? ` · ${fmt(Math.round(au.km))} km` : ''}</div></div>
+    <div class="sezione"><h2>🧾 Bollette della luce</h2></div>
+    <div class="lista">${e.bollette.length ? e.bollette.map((b) => `<div class="card">
+      <div class="testa-cat"><b>${esc(b.fornitore)} ${b.periodo_dal ? `· ${dataIt(b.periodo_dal)} – ${dataIt(b.periodo_al, true)}` : ''}</b><b>${euro(b.importo)}</b></div>
+      ${b.confronto ? `<p class="nota" style="color:${b.confronto.anomalia ? 'var(--terracotta)' : 'inherit'}">${b.confronto.anomalia ? '⚠️ ' : '✓ '}${esc(b.confronto.messaggio)}</p>` : `<p class="nota">${b.kwh ? `${fmt(b.kwh)} kWh in bolletta` : 'kWh non letti dalla mail'}</p>`}</div>`).join('')
+      : '<div class="card"><p class="nota" style="margin:0">Le bollette arrivano dalla mail quando colleghiamo le caselle: qui le confronto con i kWh misurati dal contatore di casa.</p></div>'}</div>
+    ${mancano ? `<p class="nota" style="text-align:center;margin-top:14px">${mancano} sensori non ancora collegati (Impostazioni → App → Magazzino Casa).</p>` : ''}`;
+  legaNavMese(el);
+}
+
+async function contiAltro() {
+  const anno = new Date().getFullYear();
+  const [d, d0] = await Promise.all([api(`spese/detraibili?anno=${anno}`), api(`spese/detraibili?anno=${anno - 1}`)]);
+  const el = $('#conti-corpo');
+  const blocco730 = (x) => `<div class="card"><div class="testa-cat"><b>Anno ${x.anno}</b><b>${euro(x.totale)}</b></div>
+    <div class="nota">${x.righe.length} spese segnate come detraibili</div>
+    ${x.righe.slice(0, 6).map((r) => `<div class="testa-cat nota" style="margin:2px 0"><span>${dataIt(r.data)} · ${esc(descrizioneBreve(r.descrizione))}</span><span>${euro(r.importo)}</span></div>`).join('')}
+    <div class="azioni"><a class="btn piccolo" href="api/spese/detraibili?anno=${x.anno}&formato=csv" download>⬇️ Scarica elenco (CSV)</a></div></div>`;
+  el.innerHTML = `
+    <div class="sezione" style="margin-top:6px"><h2>Spese per il 730</h2></div>
+    <div class="lista">${blocco730(d)}${d0.righe.length ? blocco730(d0) : ''}</div>
+    <p class="nota">Salute, scuola, assicurazioni e lavori in casa sono detraibili di default; puoi cambiarlo su ogni spesa.</p>
+    <div class="sezione"><h2>Categorie e budget</h2></div>
+    <div class="card" style="padding:4px 12px">${S.categorie.filter((c) => !c.esclusa && c.tipo !== 'entrata').map((c) => `
+      <div class="mov" data-modcat="${c.id}"><span class="ico-cat" style="background:color-mix(in srgb, ${c.colore} 25%, transparent)">${c.icona}</span>
+        <div class="info"><div class="nome">${esc(c.nome)}</div><div class="nota" style="margin:0">${c.budget ? `budget ${euro(c.budget, 0)} al mese` : 'nessun budget'}${c.detraibile ? ' · 730' : ''}</div></div><span class="nota">›</span></div>`).join('')}</div>`;
+  $$('[data-modcat]', el).forEach((r) => r.addEventListener('click', () => formCategoria(S.categorie.find((c) => c.id === Number(r.dataset.modcat)))));
+}
+
+function formCategoria(c) {
+  foglio.apri(`<h2>${c.icona} ${esc(c.nome)}</h2>
+    <label>Budget mensile €</label><input id="ct-bud" type="number" inputmode="decimal" min="0" step="1" value="${c.budget ?? ''}" placeholder="nessuno">
+    <p class="nota">Ti avviso quando arrivi all'80% e al 100%.</p>
+    <div class="interruttore"><span>Detraibile nel 730</span><input type="checkbox" id="ct-detr" ${c.detraibile ? 'checked' : ''}></div>
+    <div class="azioni"><button class="btn" data-chiudi>Annulla</button><button class="btn primario" id="ct-ok">Salva</button></div>`);
+  $('#ct-ok').addEventListener('click', async () => {
+    try { S.categorie = await api(`spese/categorie/${c.id}`, { metodo: 'PUT', dati: { budget: $('#ct-bud').value, detraibile: $('#ct-detr').checked } }); toast('Salvato'); foglio.chiudi(); vistaConti(); } catch (e) { errore(e); }
+  });
 }
 
 /* ================= ricette ================= */

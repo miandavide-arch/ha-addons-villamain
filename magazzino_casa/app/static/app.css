@@ -268,3 +268,80 @@ label { display: block; font-size: 13px; color: var(--tenue); margin: 12px 2px 5
 .stato.ok { background: var(--salvia); }
 .dentro { animation: entra .25s ease-out; }
 @keyframes entra { from { opacity: 0; transform: translateY(8px); } }
+
+/* conti di casa */
+.nav-mese { display: flex; align-items: center; justify-content: space-between; margin: 2px 0 12px; }
+.nav-mese b { font-family: var(--serif); font-size: 19px; text-transform: capitalize; }
+.nav-mese .icon-btn { font-size: 22px; }
+.nav-mese .icon-btn:disabled { opacity: .3; }
+.avviso-riga { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; text-align: left; margin-top: 12px; color: var(--ink); }
+.avviso-riga > span:first-child { font-size: 26px; }
+.avviso-riga .freccia { margin-left: auto; color: var(--tenue); font-size: 22px; }
+.riga-cat, .mov { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--linea); cursor: pointer; }
+.riga-cat:last-child, .mov:last-child { border-bottom: 0; }
+.riga-cat .info, .mov .info { flex: 1; min-width: 0; }
+.testa-cat { display: flex; justify-content: space-between; gap: 10px; }
+.ico-cat { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; font-size: 19px; flex: none; background: var(--bg2); }
+.mov .nome { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mov b { white-space: nowrap; }
+.mov b.entrata { color: var(--salvia-scura); }
+.mov.spenta { opacity: .5; }
+.griglia-cat { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.griglia-cat label { margin: 0; }
+.griglia-cat input { display: none; }
+.griglia-cat span { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 2px; border-radius: 14px; background: var(--card); border: 1.5px solid var(--linea); font-size: 20px; color: var(--ink); }
+.griglia-cat small { font-size: 10.5px; text-align: center; line-height: 1.15; font-weight: 600; }
+.griglia-cat input:checked + span { border-color: var(--salvia-scura); background: var(--salvia-chiara); }
+a.btn { text-decoration: none; }
+
+/* ===== Salute ===== */
+.cucina.salute { margin-top: 12px; background: linear-gradient(135deg, color-mix(in srgb, var(--cielo) 16%, var(--card)), var(--card)); }
+.cucina.salute .freccia { color: var(--cielo); }
+.testata-mag + .cucina.salute { margin: 0 0 12px; }
+.emergenza { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.emergenza a { display: flex; flex-direction: column; align-items: center; text-decoration: none; color: var(--terracotta);
+  background: var(--terracotta-chiara); border-radius: var(--raggio-s); padding: 9px 4px; line-height: 1.15; }
+.emergenza b { font-size: 17px; font-family: var(--serif); }
+.emergenza span { font-size: 11.5px; color: var(--ink); opacity: .75; }
+.scelta-persona { display: flex; flex-wrap: wrap; gap: 6px; }
+.scelta-persona input { position: absolute; opacity: 0; pointer-events: none; }
+.scelta-persona span { display: inline-block; padding: 8px 13px; border-radius: 99px; background: var(--bg2); font-weight: 700; font-size: 14px; cursor: pointer; }
+.scelta-persona input:checked + span { background: var(--salvia-scura); color: #fff; }
+.sal-domanda { padding: 14px 16px; }
+.sal-domanda .riga > div:empty { visibility: hidden; }
+.card.allarme { padding: 14px 16px; border-left: 5px solid var(--terracotta); margin: 12px 0; }
+.card.allarme .tipo { font-size: 12px; font-weight: 800; color: var(--terracotta); text-transform: uppercase; letter-spacing: .04em; }
+.card.allarme h3 { font-size: 18px; margin: 4px 0; }
+.card.allarme p { margin: 4px 0 0; font-size: 14.5px; }
+.card.allarme.leggero { border-left-color: var(--miele); }
+.card.allarme.leggero .tipo { color: #a5731a; }
+.card.allarme a.btn { text-align: center; text-decoration: none; }
+.sal-farmaco { padding: 14px 16px; margin-bottom: 10px; }
+.sal-farmaco p { margin: 6px 0; font-size: 14.5px; }
+.testa-f { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.testa-f h3 { font-size: 17px; }
+.sal-farmaco details, .card details { margin-top: 8px; border-top: 1px solid var(--linea); padding-top: 8px; }
+details summary { cursor: pointer; font-weight: 700; color: var(--salvia-scura); font-size: 14.5px; }
+pre.foglietto { white-space: pre; overflow-x: auto; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--bg2);
+  border-radius: 10px; padding: 10px 12px; margin: 8px 0 0; max-height: 420px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.sal-farmaco a.btn, .farmacia a.btn { text-align: center; text-decoration: none; color: inherit; }
+.farmacia a.btn.primario { color: #fff; }
+.elenco { margin: 0; padding-left: 18px; font-size: 14.5px; }
+.elenco li { margin: 4px 0; }
+.avviso-medico { padding: 12px 16px; margin-top: 10px; background: color-mix(in srgb, var(--cielo) 12%, var(--card)); }
+.avviso-medico p { margin: 4px 0 0; font-size: 14.5px; }
+button.riga-farmaco { display: flex; gap: 12px; align-items: flex-start; text-align: left; width: 100%; border: 0; padding: 12px 14px; font: inherit; color: inherit; cursor: pointer; }
+.riga-farmaco .ico { font-size: 24px; line-height: 1; padding-top: 2px; }
+.riga-farmaco .corpo { min-width: 0; flex: 1; }
+.bimbo { padding: 14px 16px; margin-bottom: 12px; }
+.bimbo h3 { font-size: 19px; }
+.grafico-febbre { width: 100%; height: 110px; display: block; }
+.diario-giorno { margin-top: 10px; }
+.voce-diario { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--linea); font-size: 14.5px; }
+.voce-diario .ora { font-variant-numeric: tabular-nums; color: var(--tenue); min-width: 42px; }
+.voce-diario > span:nth-child(2) { flex: 1; min-width: 0; }
+.voce-diario .x { border: 0; background: none; color: var(--tenue); font-size: 20px; cursor: pointer; padding: 0 4px; }
+.farmacia { padding: 14px 16px; }
+.farmacia.di-turno { box-shadow: inset 0 0 0 2px var(--salvia), var(--ombra); }
+.farmacia p { margin: 6px 0 0; }
+p.chip { display: inline-flex; margin: 8px 0 0; white-space: normal; line-height: 1.35; padding: 5px 10px; }
