@@ -21,7 +21,7 @@ from conti import Conti
 from salute import Salute
 from ha import HAClient
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 DATA_DIR = Path(os.environ.get("MAG_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 FOTO_DIR = DATA_DIR / "foto"
@@ -1218,7 +1218,7 @@ def crea_app():
             casa = (st["attributes"]["latitude"], st["attributes"]["longitude"])
         if not str(mag.opt.get("comuni_farmacie") or "").strip():
             return web.json_response({"farmacie": [], "configurato": False})
-        return web.json_response({"farmacie": await mag.salute.farmacie_di_turno(casa), "configurato": True,
+        return web.json_response({"farmacie": await mag.salute.farmacie_di_turno(casa), "configurato": True, "fonti": mag.salute.fonti,
                                   "aggiornato": datetime.now().isoformat(timespec="minutes")})
 
     async def salute_aifa(request):

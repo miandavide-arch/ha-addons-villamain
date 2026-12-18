@@ -223,6 +223,7 @@ class Salute:
             for nome in [b.strip() for b in str(mag.opt.get("bambini") or "").split(",") if b.strip()]:
                 self.db.x("INSERT INTO bambini(nome) VALUES (?)", (nome,))
         self._cache_turni = (0, None)
+        self.fonti = {}
 
     # --- AIFA -----------------------------------------------------------
     async def aifa(self, query):
@@ -423,12 +424,21 @@ class Salute:
         else:
             comuni = [c.strip().lower().replace(" ", "-") for c in str(self.mag.opt.get("comuni_farmacie") or "").split(",") if c.strip()]
 
+            limite = asyncio.Semaphore(3)
+            self.fonti = {}
+
             async def leggi(c):
-                try:
-                    async with self.mag.http.get(f"{TORRINO}{c}/") as r:
-                        return c, (await r.text()) if r.status == 200 else ""
-                except Exception as e:
-                    log.info("Turni %s non letti: %s", c, e)
+                async with limite:
+                    for tentativo in range(2):
+                        try:
+                            async with self.mag.http.get(f"{TORRINO}{c}/", headers={"Accept-Language": "it-IT,it;q=0.9"}) as r:
+                                self.fonti[c] = r.status
+                                if r.status == 200:
+                                    return c, await r.text()
+                        except Exception as e:
+                            self.fonti[c] = str(e)[:60]
+                            log.info("Turni %s non letti: %s", c, e)
+                        await asyncio.sleep(1.5)
                     return c, ""
 
             elenco, visti = [], set()
@@ -436,9 +446,10 @@ class Salute:
                 p = _Farmacie()
                 p.feed(html)
                 for f in p.farmacie:
-                    if f["cod"] in visti:
+                    chiave = f["cod"] or f"{' '.join(f['nome'].split()).lower()}|{f['lat']}|{f['lon']}"
+                    if chiave in visti:
                         continue
-                    visti.add(f["cod"])
+                    visti.add(chiave)
                     try:
                         turni = json.loads(f["turni"] or "[]")
                     except json.JSONDecodeError:
