@@ -38,6 +38,33 @@ class Casa:
         self.opt = mag.opt
         self._surplus_visto = 0
 
+    def voci_scadenzario(self, giorni=90):
+        """Scadenze economiche e di casa per lo scadenzario unico di Famiglia."""
+        oggi = date.today()
+        limite = oggi + timedelta(days=giorni)
+        voci = []
+
+        def aggiungi(quando, titolo, tipo, icona, importo=None, nota=None):
+            if not quando:
+                return
+            try:
+                d = date.fromisoformat(str(quando)[:10])
+            except ValueError:
+                return
+            if oggi - timedelta(days=7) <= d <= limite:
+                voci.append({"data": d.isoformat(), "titolo": titolo, "tipo": tipo, "icona": icona,
+                             "importo": round(importo, 2) if importo else None, "nota": nota})
+
+        for b in self.mag.conti.sp.bollette():
+            if b["scadenza"] and not (b["spesa_id"] and self.mag.db.one("SELECT 1 x FROM spese WHERE id = ? AND doppione_di IS NOT NULL", (b["spesa_id"],))):
+                aggiungi(b["scadenza"], f"Bolletta {b['fornitore']}", "bolletta", "🧾", b["importo"], None if b["confermata"] else "da confermare")
+        for r in self.mag.conti.sp.ricorrenti():
+            aggiungi(r["prossima"], r["nome"], "ricorrente", "🔁", r["importo"])
+        for g in self.mag.beni.garanzie():
+            if not g["archiviata"]:
+                aggiungi(g["scade"], f"Garanzia {g['oggetto']}", "garanzia", "🛡️")
+        return sorted(voci, key=lambda v: v["data"])
+
     async def ai(self, nome, istruzioni, allegato=None):
         payload = {"task_name": nome, "instructions": istruzioni}
         if allegato:

@@ -1,6 +1,5 @@
 """Spese di casa: movimenti, categorie, regole automatiche, budget, ricorrenti, bollette, saldo tra persone."""
 import hashlib
-import json
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
@@ -107,6 +106,8 @@ CREATE TABLE IF NOT EXISTS spese(
   creato TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_spese_data ON spese(data);
+CREATE INDEX IF NOT EXISTS ix_spese_categoria ON spese(categoria_id);
+CREATE INDEX IF NOT EXISTS ix_spese_fonte ON spese(fonte, entrata);
 CREATE TABLE IF NOT EXISTS regole_spesa(
   id INTEGER PRIMARY KEY, chiave TEXT UNIQUE NOT NULL, categoria_id INTEGER NOT NULL REFERENCES categorie_spesa(id) ON DELETE CASCADE, creato TEXT
 );
@@ -118,7 +119,7 @@ CREATE TABLE IF NOT EXISTS ricorrenti(
 CREATE TABLE IF NOT EXISTS bollette(
   id INTEGER PRIMARY KEY, fornitore TEXT, tipo TEXT, importo REAL, scadenza TEXT,
   periodo_dal TEXT, periodo_al TEXT, kwh REAL, smc REAL, spesa_id INTEGER REFERENCES spese(id) ON DELETE SET NULL,
-  chi TEXT, oggetto TEXT, creato TEXT NOT NULL
+  chi TEXT, oggetto TEXT, creato TEXT NOT NULL, confermata INTEGER NOT NULL DEFAULT 1, rif TEXT
 );
 CREATE TABLE IF NOT EXISTS importazioni(
   id INTEGER PRIMARY KEY, tipo TEXT, intestatario TEXT, chi TEXT, nuovi INTEGER, doppi INTEGER, data TEXT
@@ -138,6 +139,10 @@ class Spese:
         if "saldo" not in col_imp:
             store.x("ALTER TABLE importazioni ADD COLUMN saldo REAL")
             store.x("ALTER TABLE importazioni ADD COLUMN saldo_data TEXT")
+        col_bol = {r["name"] for r in store.q("PRAGMA table_info(bollette)")}
+        if "confermata" not in col_bol:
+            store.x("ALTER TABLE bollette ADD COLUMN confermata INTEGER NOT NULL DEFAULT 1")
+            store.x("ALTER TABLE bollette ADD COLUMN rif TEXT")
         if not store.one("SELECT id FROM categorie_spesa LIMIT 1"):
             for i, (nome, icona, colore, detr, escl) in enumerate(CATEGORIE_DEFAULT):
                 store.x("INSERT INTO categorie_spesa(nome, icona, colore, detraibile, esclusa, ordine) VALUES (?,?,?,?,?,?)",
@@ -321,8 +326,21 @@ class Spese:
                     break
 
     # --- bollette ---------------------------------------------------------
+    BOLLETTE_DA_CONFERMARE = 3
+
+    def da_confermare(self, fornitore):
+        """Le prime bollette di un fornitore restano in attesa di conferma, poi vanno in automatico."""
+        n = self.s.one("SELECT COUNT(*) n FROM bollette WHERE fornitore = ? AND confermata = 1", (fornitore,))["n"]
+        return n < self.BOLLETTE_DA_CONFERMARE
+
     def registra_bolletta(self, fornitore, importo, scadenza, chi, oggetto, tipo=None, periodo_dal=None, periodo_al=None,
-                          kwh=None, smc=None, rif=None):
+                          kwh=None, smc=None, rif=None, in_attesa=False):
+        if in_attesa:
+            if rif and (self.s.one("SELECT id FROM bollette WHERE rif = ?", (rif,)) or self.s.one("SELECT id FROM spese WHERE rif = ?", (rif,))):
+                return None
+            return self.s.x("INSERT INTO bollette(fornitore, tipo, importo, scadenza, periodo_dal, periodo_al, kwh, smc, spesa_id, chi, oggetto, creato, confermata, rif) "
+                            "VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,0,?)",
+                            (fornitore, tipo, importo, scadenza, periodo_dal, periodo_al, kwh, smc, chi, oggetto, ora(), rif)).lastrowid
         data = scadenza or date.today().isoformat()
         cat = self.indovina_categoria(fornitore)
         if cat == self.cat_id("Da controllare"):
@@ -335,6 +353,25 @@ class Spese:
                        (fornitore, tipo, importo, scadenza, periodo_dal, periodo_al, kwh, smc, sid, chi, oggetto, ora())).lastrowid
         self.collega_bollette(sid)
         return bid
+
+    def conferma_bolletta(self, bid, importo=None, scadenza=None):
+        b = self.s.one("SELECT * FROM bollette WHERE id = ? AND confermata = 0", (bid,))
+        if not b:
+            return None
+        importo = float(importo) if importo not in (None, "") else b["importo"]
+        scadenza = scadenza or b["scadenza"]
+        data = scadenza or date.today().isoformat()
+        cat = self.indovina_categoria(b["fornitore"])
+        if cat == self.cat_id("Da controllare"):
+            cat = self.cat_id("Luce e gas") if b["tipo"] in ("luce", "gas") else cat
+        sid = self.aggiungi(data, importo, f"Bolletta {b['fornitore']}", cat, b["chi"], "mail", b["rif"])
+        self.s.x("UPDATE bollette SET importo = ?, scadenza = ?, spesa_id = ?, confermata = 1 WHERE id = ?", (importo, scadenza, sid, bid))
+        if sid:
+            self.collega_bollette(sid)
+        return bid
+
+    def scarta_bolletta(self, bid):
+        self.s.x("DELETE FROM bollette WHERE id = ? AND confermata = 0", (bid,))
 
     def collega_bollette(self, sid):
         """Bolletta arrivata per mail e lo stesso pagamento in banca o in carta: si conta una volta sola (si tiene la banca)."""

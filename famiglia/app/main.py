@@ -12,12 +12,12 @@ from pathlib import Path
 
 from aiohttp import web
 
-from db import (COLORI_BABYSITTER, GIORNI, TIPI_APPUNTAMENTO, appuntamenti, MESI, Store, durata_testo, leggi_frase_turno, lista_parlata, piu_mesi, righe)
+from db import (COLORI_BABYSITTER, GIORNI, TIPI_APPUNTAMENTO, appuntamenti, MESI, Store, durata_testo, leggi_frase_turno, lista_parlata)
 from errori import ApiError, estrai_json
 from ha import HAClient
-from vita import GIORNI_BREVI, Vita
+from vita import Vita
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 DATA_DIR = Path(os.environ.get("FAM_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 MEDIA_DIR = Path("/media/famiglia")
@@ -197,6 +197,34 @@ class Famiglia:
             "friendly_name": "Asilo – menu dei prossimi giorni", "icon": "mdi:calendar-week", "unit_of_measurement": "giorni",
             "giorni": settimana})
 
+    async def scadenzario(self, giorni=90):
+        """Tutto in una sola lista: scadenze, compleanni, visite dal pediatra, bollette, rate e garanzie."""
+        oggi = date.today()
+        voci = []
+        for s in self.db.scadenze():
+            voci.append({"data": s["data"], "titolo": s["titolo"] + (f" – {s['persona']}" if s["persona"] else ""), "tipo": "scadenza", "icona": "📌",
+                         "importo": None, "nota": None, "id": s["id"]})
+        for c in self.vita.compleanni():
+            voci.append({"data": c["prossimo"], "titolo": f"Compleanno di {c['nome']}" + (f" ({c['anni']} anni)" if c.get("anni") else ""),
+                         "tipo": "compleanno", "icona": "🎂", "importo": None, "nota": None})
+        for a in appuntamenti(self.db, anche_fatti=False):
+            voci.append({"data": a["data"], "titolo": f"{a['bambino']}: {a['titolo']}", "tipo": "pediatra", "icona": a["icona"],
+                         "importo": None, "nota": a["ora"] or None})
+        try:
+            st = await self.ha.get_state("sensor.magazzino_scadenze")
+            voci += list((st or {}).get("attributes", {}).get("voci") or [])
+        except Exception as e:
+            log.info("Scadenze del Magazzino non lette: %s", e)
+        out = []
+        for v in voci:
+            try:
+                g = (date.fromisoformat(v["data"]) - oggi).days
+            except (ValueError, TypeError):
+                continue
+            if -7 <= g <= giorni:
+                out.append({**v, "giorni": g})
+        return sorted(out, key=lambda v: (v["data"], v["titolo"]))
+
     async def sensori_loop(self):
         await asyncio.sleep(8)
         while True:
@@ -228,6 +256,12 @@ class Famiglia:
                     await self.avvisi_sera()
                 if adesso.hour == 0 and adesso.minute < 10:
                     self.cambiato()
+                if ora_passata("03:30", adesso) and not self.db.avviso_inviato(f"copia_db:{g}"):
+                    self.db.segna_avviso(f"copia_db:{g}")
+                    try:
+                        log.info("Copia del database: %s", self.db.copia_di_sicurezza("/share/backup_app_casa", "famiglia"))
+                    except Exception as e:
+                        log.warning("Copia del database non riuscita: %s", e)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -780,6 +814,10 @@ button{{margin-top:24px;padding:12px 18px;border-radius:12px;border:0;background
     async def scadenze(request):
         return web.json_response(db.scadenze())
 
+    async def scadenzario(request):
+        giorni = min(365, max(7, int(request.query.get("giorni") or 90)))
+        return web.json_response(await fam.scadenzario(giorni))
+
     async def salva_scadenza(request):
         sid = int(request.match_info.get("id", 0)) or None
         d = await corpo(request)
@@ -858,6 +896,7 @@ button{{margin-top:24px;padding:12px 18px;border-radius:12px;border:0;background
     r.add_delete("/api/libretto/{id:\\d+}", elimina_libretto)
     r.add_get("/libretto/{nome}", foto_libretto)
     r.add_get("/api/scadenze", scadenze)
+    r.add_get("/api/scadenzario", scadenzario)
     r.add_post("/api/scadenze", salva_scadenza)
     r.add_put("/api/scadenze/{id:\\d+}", salva_scadenza)
     r.add_post("/api/scadenze/{id:\\d+}/rinnova", rinnova)

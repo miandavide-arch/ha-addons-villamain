@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+- Scadenzario unico (scheda «Tutto» in Scadenze): scadenze, compleanni, visite dal pediatra, bollette, rate e garanzie dei prossimi 90 giorni, per mese.
+- Copia di sicurezza del database ogni notte alle 03:30 in /share/backup_app_casa (ultime 14 copie).
+
 ## 1.2.0
 - La scheda Pediatra diventa Bimbi: pediatra, crescita (peso e altezza sulle curve OMS 0–5 anni, con percentile) e attività (corsi settimanali ed eventi, chi porta e chi ritira, avviso la sera prima).
 - Compleanni e idee regalo, con avviso una settimana prima e il giorno stesso.

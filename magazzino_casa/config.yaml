@@ -1,5 +1,5 @@
 name: Magazzino Casa
-version: "2.4.1"
+version: "2.5.0"
 slug: magazzino_casa
 description: Magazzini di casa, scorte e scadenze, lista spesa Alexa, offerte Amazon, promemoria, ricette anti-spreco e conti di casa
 url: https://github.com/miandavide-arch/ha-addons-villamain
@@ -17,6 +17,8 @@ homeassistant_api: true
 hassio_api: true
 map:
   - type: media
+    read_only: false
+  - type: share
     read_only: false
 options:
   notify_service: notify.notify
@@ -44,6 +46,7 @@ options:
   bambini: ""
   comuni_farmacie: ""
   ora_menu_settimana: "19:00"
+  ora_riepilogo_mensile: "20:00"
   sensore_potenza_rete: ""
   sensore_batteria: ""
   soglia_surplus_w: 1500
@@ -83,6 +86,7 @@ schema:
   bambini: str?
   comuni_farmacie: str?
   ora_menu_settimana: str
+  ora_riepilogo_mensile: str
   sensore_potenza_rete: str?
   sensore_batteria: str?
   soglia_surplus_w: int(200,10000)

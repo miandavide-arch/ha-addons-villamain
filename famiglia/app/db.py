@@ -80,7 +80,28 @@ class Store:
         self.cx.row_factory = sqlite3.Row
         self.cx.execute("PRAGMA foreign_keys = ON")
         self.cx.execute("PRAGMA journal_mode = WAL")
+        self.cx.execute("PRAGMA synchronous = NORMAL")
+        self.cx.execute("PRAGMA busy_timeout = 5000")
         self.cx.executescript(SCHEMA)
+
+
+    def copia_di_sicurezza(self, cartella, prefisso, tieni=14):
+        """Copia coerente del database (anche con l'app in uso) in una cartella condivisa, tenendo le ultime copie."""
+        import sqlite3 as _sq
+        from pathlib import Path as _P
+        dest = _P(cartella)
+        dest.mkdir(parents=True, exist_ok=True)
+        f = dest / f"{prefisso}_{date.today().isoformat()}.db"
+        tmp = f.with_suffix(".tmp")
+        out = _sq.connect(str(tmp))
+        try:
+            self.cx.backup(out)
+        finally:
+            out.close()
+        tmp.replace(f)
+        for vecchia in sorted(dest.glob(f"{prefisso}_*.db"))[:-tieni]:
+            vecchia.unlink()
+        return str(f)
 
     def q(self, sql, args=()):
         return [dict(r) for r in self.cx.execute(sql, args)]

@@ -23,7 +23,7 @@ from casa import Casa, Impianto
 from beni import Beni
 from ha import HAClient
 
-VERSION = "2.4.1"
+VERSION = "2.5.0"
 DATA_DIR = Path(os.environ.get("MAG_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 FOTO_DIR = DATA_DIR / "foto"
@@ -67,6 +67,7 @@ OPZIONI_DEFAULT = {
     "sensore_pozzo_accensioni_ora": "",
     "soglia_accensioni_ora": 15,
     "pozzo_notte_kwh": 0.05,
+    "ora_riepilogo_mensile": "20:00",
     "parola_bollette_inoltrate": "bolletta",
     "chi_bollette_inoltrate": "",
 }
@@ -355,6 +356,19 @@ class Magazzino:
                     await self.notifica(f"✓ {p['nome']}", "Aggiunto alla lista della spesa.", tag=f"mag_s_{pid}")
                 except Exception as e:
                     await self.notifica(f"⚠️ {p['nome']}", f"Non sono riuscito ad aggiungerlo alla spesa: {e}", tag=f"mag_s_{pid}")
+        elif azione.startswith("MAGBOL_"):
+            try:
+                _, esito, bid = azione.split("_")
+                bid = int(bid)
+            except ValueError:
+                return
+            if esito == "OK":
+                if await self.conti.conferma_bolletta(bid):
+                    await self.notifica("🧾 Bolletta registrata", "Aggiunta ai Conti.", tag=f"mag_bol_{bid}", gruppo="conti")
+            else:
+                self.conti.sp.scarta_bolletta(bid)
+                self.cambiato()
+                await self.notifica("🧾 Bolletta scartata", "Non è stata registrata.", tag=f"mag_bol_{bid}", gruppo="conti")
         elif azione == "MAGMENU_SPESA":
             n = 0
             for v in self.casa.da_comprare():
@@ -517,6 +531,15 @@ class Magazzino:
                     await self.controlla_promemoria()
                     await self.conti.controlla_ricorrenti()
                     await self.conti.controlla_budget()
+                if ora_passata("03:30", adesso) and not self.db.avviso_inviato(f"copia_db:{giorno}"):
+                    self.db.segna_avviso(f"copia_db:{giorno}")
+                    try:
+                        log.info("Copia del database: %s", self.db.copia_di_sicurezza("/share/backup_app_casa", "magazzino"))
+                    except Exception as e:
+                        log.warning("Copia del database non riuscita: %s", e)
+                domani = adesso.date() + timedelta(days=1)
+                if domani.day == 1 and ora_passata(self.opt["ora_riepilogo_mensile"], adesso) and not self.db.avviso_inviato(f"mensile:{giorno}"):
+                    self.db.segna_avviso(f"mensile:{giorno}")
                     await self.conti.resoconto_mensile()
                 await self.casa.controlla_surplus()
                 await self.impianto.campiona()
@@ -593,6 +616,10 @@ class Magazzino:
             "friendly_name": "Salute – dosi ancora da dare oggi", "icon": "mdi:pill", "unit_of_measurement": "dosi",
             "elenco": [f"{d['previsto'][11:16]} {'' if d['persona'] == 'Adulto' else d['persona'] + ': '}{d['farmaco']}" for d in dosi],
             "frase": ("Oggi: " + "; ".join(f"{d['farmaco']} alle {d['previsto'][11:16]}" for d in dosi) + ".") if dosi else "Nessuna terapia da dare oggi."})
+        voci = self.casa.voci_scadenzario()
+        await self.ha.set_state("sensor.magazzino_scadenze", len(voci), {
+            "friendly_name": "Magazzino – bollette, rate e garanzie in scadenza", "icon": "mdi:calendar-clock", "unit_of_measurement": "scadenze",
+            "voci": voci[:60]})
         frase = await self.casa.frase_giornata(r)
         farm = self.salute.ultima_di_turno
         await self.ha.set_state("sensor.casa_giornata", datetime.now().strftime("%H:%M"), {
@@ -1379,7 +1406,18 @@ def crea_app():
         return web.json_response(await mag.conti.energia(request.query.get("mese") or date.today().strftime("%Y-%m")))
 
     async def spese_bollette(request):
-        return web.json_response(sp.bollette())
+        return web.json_response([dict(b, anno=mag.conti.confronto_anno(b["id"])) for b in sp.bollette()])
+
+    async def bolletta_conferma(request):
+        dati = await request.json() if request.can_read_body else {}
+        if not await mag.conti.conferma_bolletta(int(request.match_info["id"]), dati.get("importo"), dati.get("scadenza")):
+            raise ApiError(404, "Bolletta non trovata o già confermata")
+        return web.json_response({"ok": True})
+
+    async def bolletta_scarta(request):
+        sp.scarta_bolletta(int(request.match_info["id"]))
+        mag.cambiato()
+        return web.json_response({"ok": True})
 
     # --- salute ---
     async def scarica_in_fondo(pid):
@@ -1646,6 +1684,8 @@ def crea_app():
     r.add_get("/api/spese/detraibili", spese_detraibili)
     r.add_get("/api/spese/energia", spese_energia)
     r.add_get("/api/spese/bollette", spese_bollette)
+    r.add_post("/api/spese/bollette/{id}/conferma", bolletta_conferma)
+    r.add_delete("/api/spese/bollette/{id}", bolletta_scarta)
     r.add_get("/api/salute", salute_home)
     r.add_get("/api/salute/farmacie", salute_farmacie)
     r.add_get("/api/salute/aifa", salute_aifa)

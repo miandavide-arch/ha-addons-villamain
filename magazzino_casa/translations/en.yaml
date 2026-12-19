@@ -68,6 +68,9 @@ configuration:
   ora_menu_settimana:
     name: Ora del menu della settimana
     description: La domenica a quest'ora (HH:MM) arrivano le cene della settimana
+  ora_riepilogo_mensile:
+    name: Monthly summary time
+    description: On the last day of the month at this time (HH:MM) you get the summary of spending, bills and energy
   sensore_potenza_rete:
     name: Sensore potenza scambiata con la rete (W)
     description: Positivo quando immetti in rete, negativo quando prelevi. Serve per l'avviso «Sole in più»

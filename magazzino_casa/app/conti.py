@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from errori import ApiError, estrai_json
-from spese import Spese, norm
+from spese import Spese
 
 log = logging.getLogger("magazzino.conti")
 MEDIA_DIR = Path("/media/magazzino_casa")
@@ -170,8 +170,9 @@ class Conti:
             return
         chi = chi or self.chi_da_casella(data.get("username"))
         rif = hashlib.sha1(f"mail|{data.get('entry_id')}|{data.get('uid')}|{oggetto}".encode()).hexdigest()
+        attesa = self.sp.da_confermare(fornitore.title())
         bid = self.sp.registra_bolletta(fornitore.title(), info["importo"], info["scadenza"], chi, oggetto, info["tipo"],
-                                        info["periodo_dal"], info["periodo_al"], info["kwh"], info["smc"], rif)
+                                        info["periodo_dal"], info["periodo_al"], info["kwh"], info["smc"], rif, in_attesa=attesa)
         if not bid:
             return
         testo = f"€ {info['importo']:.2f}".replace(".", ",")
@@ -182,9 +183,48 @@ class Conti:
         confronto = await self.confronto_bolletta(bid)
         if confronto and confronto.get("anomalia"):
             testo += f"\n⚠️ {confronto['messaggio']}"
+        anno = self.confronto_anno(bid)
+        if anno:
+            testo += f"\n{'⚠️ ' if anno['anomalia'] else ''}{anno['messaggio']}"
+        if attesa:
+            await self.mag.notifica(f"🧾 Bolletta {fornitore.title()} da confermare ({chi})", testo, tag=f"mag_bol_{bid}", gruppo="conti",
+                                    azioni=[{"action": f"MAGBOL_OK_{bid}", "title": "✓ Giusta"}, {"action": f"MAGBOL_NO_{bid}", "title": "✗ Scarta"}])
+            self.mag.cambiato()
+            return
         await self.mag.notifica(f"🧾 Bolletta {fornitore.title()} ({chi})", testo, tag=f"mag_bol_{bid}", gruppo="conti")
         await self.controlla_budget()
         self.mag.cambiato()
+
+    async def conferma_bolletta(self, bid, importo=None, scadenza=None):
+        if not self.sp.conferma_bolletta(bid, importo, scadenza):
+            return False
+        await self.controlla_budget()
+        self.mag.cambiato()
+        return True
+
+    def confronto_anno(self, bid):
+        """Confronta la bolletta con quella dello stesso fornitore e tipo dello stesso periodo dell'anno prima."""
+        b = self.mag.db.one("SELECT * FROM bollette WHERE id = ?", (bid,))
+        rif = (b or {}).get("periodo_al") or (b or {}).get("scadenza")
+        if not b or not rif or not b["importo"]:
+            return None
+        try:
+            d = date.fromisoformat(rif)
+        except ValueError:
+            return None
+        prima = d.replace(year=d.year - 1, day=min(d.day, 28))
+        p = self.mag.db.one(
+            "SELECT * FROM bollette WHERE id != ? AND confermata = 1 AND fornitore = ? AND COALESCE(tipo,'') = COALESCE(?, '') "
+            "AND ABS(julianday(COALESCE(periodo_al, scadenza)) - julianday(?)) <= 45 ORDER BY ABS(julianday(COALESCE(periodo_al, scadenza)) - julianday(?)) LIMIT 1",
+            (bid, b["fornitore"], b["tipo"], prima.isoformat(), prima.isoformat()))
+        if not p or not p["importo"]:
+            return None
+        diff = (b["importo"] - p["importo"]) / p["importo"] * 100
+        msg = f"Un anno fa € {p['importo']:.2f} ({diff:+.0f}%)".replace(".", ",")
+        if b["kwh"] and p["kwh"]:
+            dk = (b["kwh"] - p["kwh"]) / p["kwh"] * 100
+            msg += f", consumo {b['kwh']:g} kWh contro {p['kwh']:g} ({dk:+.0f}%)"
+        return {"importo_prima": p["importo"], "differenza": round(diff, 1), "anomalia": diff > 25, "messaggio": msg}
 
     # --- scontrini e fatture con l'AI ----------------------------------
     async def leggi_scontrino(self, contenuto: bytes, estensione: str, chi: str):
@@ -257,27 +297,48 @@ class Conti:
             importo = f" (circa € {r['importo']:.2f})".replace(".", ",") if r["importo"] else ""
             await self.mag.notifica(f"🔁 {r['nome']}", f"Rinnovo o addebito {quando}{importo}.", tag=f"mag_ric_{r['id']}", gruppo="conti")
 
-    # --- resoconto del mese --------------------------------------------
+    # --- riepilogo di fine mese ----------------------------------------
     async def resoconto_mensile(self):
+        """Ultimo giorno del mese: spese, risparmio, bollette, fotovoltaico e scadenze dei prossimi giorni."""
         oggi = date.today()
-        if oggi.day != 1:
+        mese = oggi.strftime("%Y-%m")
+        prima = (oggi.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+        r, r0 = self.sp.riepilogo_mese(mese), self.sp.riepilogo_mese(prima)
+        righe = []
+        if r["totale"]:
+            riga = f"💶 Spese € {r['totale']:.0f}".replace(".", ",")
+            if r0["totale"]:
+                diff = r["totale"] - r0["totale"]
+                riga += f" ({'+' if diff >= 0 else '−'}€ {abs(diff):.0f} rispetto a {MESI[int(prima[5:]) - 1]})"
+            righe.append(riga)
+            if r.get("entrate"):
+                righe.append(f"📈 Entrate € {r['entrate']:.0f}, {'avanzo' if r['risparmio'] >= 0 else 'disavanzo'} € {abs(r['risparmio']):.0f}")
+            righe.append("Più alte: " + ", ".join(f"{c['icona']} {c['categoria']} € {c['totale']:.0f}" for c in r["categorie"][:3]))
+            fuori = [c for c in r["categorie"] if c.get("budget") and c["totale"] > c["budget"]]
+            if fuori:
+                righe.append("⚠️ Fuori budget: " + ", ".join(c["categoria"] for c in fuori))
+            if r["da_controllare"]:
+                righe.append(f"{r['da_controllare']} spese da controllare")
+        bol = self.mag.db.q("SELECT fornitore, importo FROM bollette WHERE confermata = 1 AND creato LIKE ? ORDER BY creato", (mese + "%",))
+        if bol:
+            righe.append("🧾 Bollette arrivate: " + ", ".join(f"{b['fornitore']} € {b['importo']:.0f}" for b in bol))
+        da_conf = self.mag.db.one("SELECT COUNT(*) n FROM bollette WHERE confermata = 0")["n"]
+        if da_conf:
+            righe.append(f"⏳ {da_conf} bollette da confermare")
+        try:
+            en = await self.energia(mese)
+            fv = en.get("fotovoltaico") or {}
+            if fv.get("produzione"):
+                righe.append(f"☀️ Fotovoltaico {fv['produzione']:.0f} kWh, usati in casa {fv.get('autoconsumo') or 0:.0f}"
+                             + (f", risparmiati € {fv['risparmio']:.0f}" if fv.get("risparmio") else ""))
+        except Exception as e:
+            log.info("Energia non inclusa nel riepilogo: %s", e)
+        prossime = [v for v in self.mag.casa.voci_scadenzario(14) if v["data"] >= oggi.isoformat()][:5]
+        if prossime:
+            righe.append("📅 Prossime: " + ", ".join(f"{v['titolo']} {date.fromisoformat(v['data']).strftime('%d/%m')}" for v in prossime))
+        if not righe:
             return
-        prec = (oggi - timedelta(days=1)).strftime("%Y-%m")
-        prima = (oggi.replace(day=1) - timedelta(days=32)).strftime("%Y-%m")
-        r, r0 = self.sp.riepilogo_mese(prec), self.sp.riepilogo_mese(prima)
-        if not r["totale"]:
-            return
-        righe = [f"Totale € {r['totale']:.2f}".replace(".", ",")]
-        if r0["totale"]:
-            diff = r["totale"] - r0["totale"]
-            righe[0] += f" ({'+' if diff >= 0 else '−'}€ {abs(diff):.0f} rispetto a {MESI[int(prima[5:]) - 1]})"
-        righe.append("Più alte: " + ", ".join(f"{c['icona']} {c['categoria']} € {c['totale']:.0f}" for c in r["categorie"][:3]))
-        fuori = [c for c in r["categorie"] if c.get("budget") and c["totale"] > c["budget"]]
-        if fuori:
-            righe.append("Fuori budget: " + ", ".join(c["categoria"] for c in fuori))
-        if r["da_controllare"]:
-            righe.append(f"{r['da_controllare']} spese da controllare")
-        await self.mag.notifica(f"📊 Spese di {MESI[int(prec[5:]) - 1]}", "\n".join(righe), tag="mag_resoconto", gruppo="conti")
+        await self.mag.notifica(f"📊 Riepilogo di {MESI[oggi.month - 1]}", "\n".join(righe), tag="mag_resoconto", gruppo="conti")
 
     # --- energia: bolletta vs contatore, auto, fotovoltaico ------------
     async def kwh(self, opzione, dal: date, al: date):

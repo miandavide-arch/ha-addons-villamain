@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.5.0
+- Bollette: le prime 3 di ogni fornitore restano «da confermare» (dalla notifica con Giusta/Scarta o dai Conti → Energia); poi si registrano da sole. Confronto con la stessa bolletta dell'anno prima, con avviso se l'importo sale di oltre il 25%.
+- Riepilogo mensile: l'ultimo giorno del mese alle 20:00 (opzione ora_riepilogo_mensile) con spese, avanzo, bollette, fotovoltaico e scadenze dei giorni successivi.
+- Pubblica le scadenze di bollette, ricorrenti e garanzie per lo scadenzario di Famiglia.
+- Copia di sicurezza del database ogni notte alle 03:30 in /share/backup_app_casa (ultime 14 copie).
+- Database più veloce (indici, scritture più leggere) e pulizia del codice.
+
 ## 2.4.1
 - Bollette inoltrate: le mail con la parola chiave nell'oggetto (es. inoltrate da un'altra casella) vengono lette come bollette e attribuite a chi le paga; se il testo non basta, legge il PDF allegato con l'assistente AI.
 

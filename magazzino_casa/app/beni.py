@@ -2,7 +2,7 @@
 import base64
 import re
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 from errori import ApiError

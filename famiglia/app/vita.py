@@ -2,7 +2,7 @@
 import json
 import math
 import re
-from datetime import date, datetime, timedelta
+from datetime import date
 from pathlib import Path
 
 from errori import ApiError

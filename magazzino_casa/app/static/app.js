@@ -1126,6 +1126,7 @@ async function contiEnergia() {
     <div class="card"><div class="info-box" style="margin:0">
       <div><b>${au.totale ? euro(au.totale, 0) : '—'}</b><span>costo del mese</span></div><div><b>${kwh(au.ricarica_kwh)}</b><span>ricaricati a casa</span></div><div><b>${au.al_km ? euro(au.al_km, 3) : '—'}</b><span>al km</span></div></div>
       <div class="nota">Ricariche a casa ${au.costo_ricarica != null ? euro(au.costo_ricarica) : '—'} + pedaggi, parcheggi e altre spese auto ${euro(au.altre_spese)}${au.km ? ` · ${fmt(Math.round(au.km))} km` : ''}</div></div>
+    <div id="box-bollette-attesa"></div>
     <div class="sezione"><h2>🧾 Bollette della luce</h2></div>
     <div class="lista">${e.bollette.length ? e.bollette.map((b) => `<div class="card">
       <div class="testa-cat"><b>${esc(b.fornitore)} ${b.periodo_dal ? `· ${dataIt(b.periodo_dal)} – ${dataIt(b.periodo_al, true)}` : ''}</b><b>${euro(b.importo)}</b></div>
@@ -1135,6 +1136,28 @@ async function contiEnergia() {
     ${mancano ? `<p class="nota" style="text-align:center;margin-top:14px">${mancano} sensori non ancora collegati (Impostazioni → App → Magazzino Casa).</p>` : ''}`;
   legaNavMese(el);
   boxImpianto($('#box-impianto', el));
+  boxBolletteAttesa($('#box-bollette-attesa', el), el);
+}
+
+async function boxBolletteAttesa(box, el) {
+  try {
+    const tutte = await api('spese/bollette');
+    const attesa = tutte.filter((b) => !b.confermata);
+    const anni = tutte.filter((b) => b.confermata && b.anno);
+    box.innerHTML = (attesa.length ? `<div class="sezione"><h2>⏳ Bollette da confermare</h2></div><div class="lista">${attesa.map((b) => `<div class="card" data-bid="${b.id}">
+      <div class="testa-cat"><b>${esc(b.fornitore)}${b.scadenza ? ` · scade ${dataIt(b.scadenza, true)}` : ''}</b><b>${euro(b.importo)}</b></div>
+      ${b.anno ? `<p class="nota" style="color:${b.anno.anomalia ? 'var(--terracotta)' : 'inherit'}">${b.anno.anomalia ? '⚠️ ' : ''}${esc(b.anno.messaggio)}</p>` : ''}
+      <p class="nota">Le prime 3 bollette di ogni fornitore vanno controllate; poi si registrano da sole.</p>
+      <div class="azioni"><button class="btn" data-ok>✓ Giusta</button><button class="btn sec" data-no>Scarta</button></div></div>`).join('')}</div>` : '')
+      + (anni.length ? `<div class="sezione"><h2>📆 Rispetto all'anno scorso</h2></div><div class="lista">${anni.slice(0, 5).map((b) => `<div class="card">
+      <div class="testa-cat"><b>${esc(b.fornitore)}</b><b>${euro(b.importo)}</b></div>
+      <p class="nota" style="color:${b.anno.anomalia ? 'var(--terracotta)' : 'inherit'}">${b.anno.anomalia ? '⚠️ ' : ''}${esc(b.anno.messaggio)}</p></div>`).join('')}</div>` : '');
+    box.querySelectorAll('[data-bid]').forEach((c) => {
+      const id = c.dataset.bid;
+      c.querySelector('[data-ok]').onclick = async () => { try { await api(`spese/bollette/${id}/conferma`, { metodo: 'POST', dati: {} }); toast('Bolletta registrata'); contiEnergia(); } catch (e) { toast(e.message, true); } };
+      c.querySelector('[data-no]').onclick = async () => { try { await api(`spese/bollette/${id}`, { metodo: 'DELETE' }); toast('Bolletta scartata'); contiEnergia(); } catch (e) { toast(e.message, true); } };
+    });
+  } catch (e) { box.innerHTML = ''; }
 }
 
 async function boxImpianto(box) {

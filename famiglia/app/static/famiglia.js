@@ -396,8 +396,24 @@ function rigaScadenza(s) {
     <div class="info"><div style="font-weight:700">${esc(s.titolo)}</div><div class="nota" style="margin:0">${s.persona ? `${esc(s.persona)} · ` : ''}${dataIt(s.data, { day: 'numeric', month: 'long', year: 'numeric' })}${s.ripeti_mesi ? ` · ogni ${s.ripeti_mesi} mesi` : ''}${s.km ? ` · o a ${Number(s.km).toLocaleString('it-IT')} km` : ''}</div></div>
     <div class="giorni">${s.giorni < 0 ? '!' : s.giorni}<small>${s.giorni < 0 ? 'scaduta' : s.giorni === 1 ? 'giorno' : 'giorni'}</small></div></div>`;
 }
+async function vistaTutto() {
+  intestazione({ titolo: 'Scadenzario', sopra: 'Tutto in un posto: casa, bimbi, bollette' });
+  let xs;
+  try { xs = await api('scadenzario?giorni=90'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
+  const mesi = {};
+  xs.forEach((v) => { const k = v.giorni < 0 ? 'Già scadute' : new Date(v.data + 'T00:00:00').toLocaleDateString('it-IT', { month: 'long', year: 'numeric' }); (mesi[k] = mesi[k] || []).push(v); });
+  const riga = (v) => `<div class="card scad ${v.giorni < 0 ? 'urgente' : v.giorni <= 7 ? 'urgente' : v.giorni <= 30 ? 'vicina' : ''}"><div class="ico">${v.icona}</div>
+    <div class="info"><div style="font-weight:700">${esc(v.titolo)}</div><div class="nota" style="margin:0">${dataIt(v.data, { weekday: 'short', day: 'numeric', month: 'long' })}${v.importo ? ` · € ${Number(v.importo).toLocaleString('it-IT', { minimumFractionDigits: 2 })}` : ''}${v.nota ? ` · ${esc(v.nota)}` : ''}</div></div>
+    <div class="giorni">${v.giorni < 0 ? '!' : v.giorni}<small>${v.giorni < 0 ? 'scaduta' : v.giorni === 1 ? 'giorno' : 'giorni'}</small></div></div>`;
+  $('#main').innerHTML = `<div class="dentro">${schedeScad()}
+    ${Object.entries(mesi).map(([m, l]) => `<div class="sezione"><h2 style="text-transform:capitalize">${esc(m)}</h2></div><div class="lista">${l.map(riga).join('')}</div>`).join('')}
+    ${xs.length ? '' : '<div class="vuoto"><div class="grande">🧭</div>Nessuna scadenza nei prossimi 3 mesi.</div>'}
+    <p class="nota" style="text-align:center;margin-top:16px">Qui trovi insieme scadenze, compleanni, visite dal pediatra, bollette, rate e garanzie dei prossimi 90 giorni.</p></div>`;
+  legaSchedeScad();
+}
 async function vistaScadenze() {
   if (S.scadTab === 'compleanni') return vistaCompleanni();
+  if ((S.scadTab || 'tutto') === 'tutto') return vistaTutto();
   intestazione({ titolo: 'Scadenze', sopra: 'Documenti, salute, auto e casa' });
   let xs;
   try { xs = await api('scadenze'); } catch (e) { $('#main').innerHTML = `<div class="vuoto">${esc(e.message)}</div>`; return; }
@@ -526,8 +542,8 @@ function formAppuntamento(a, bambino) {
 
 /* ================= schede scadenze / compleanni ================= */
 function schedeScad() {
-  return `<div class="filtri sotto-schede" id="scad-tab">${[['scadenze', '🗓️ Scadenze'], ['compleanni', '🎂 Compleanni']]
-    .map(([k, t]) => `<button data-st="${k}" class="${(S.scadTab || 'scadenze') === k ? 'attivo' : ''}">${t}</button>`).join('')}</div>`;
+  return `<div class="filtri sotto-schede" id="scad-tab">${[['tutto', '🧭 Tutto'], ['scadenze', '🗓️ Scadenze'], ['compleanni', '🎂 Compleanni']]
+    .map(([k, t]) => `<button data-st="${k}" class="${(S.scadTab || 'tutto') === k ? 'attivo' : ''}">${t}</button>`).join('')}</div>`;
 }
 function legaSchedeScad() {
   $('#scad-tab').addEventListener('click', (e) => { const b = e.target.closest('[data-st]'); if (!b) return; S.scadTab = b.dataset.st; vistaScadenze(); });
