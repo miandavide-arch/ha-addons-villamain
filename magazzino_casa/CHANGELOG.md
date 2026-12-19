@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.4.1
+- Bollette inoltrate: le mail con la parola chiave nell'oggetto (es. inoltrate da un'altra casella) vengono lette come bollette e attribuite a chi le paga; se il testo non basta, legge il PDF allegato con l'assistente AI.
+
 ## 2.4.0
 - Salute dell'impianto: fotovoltaico confrontato ogni sera con la previsione di Forecast.Solar, batteria che non si carica, pompa del pozzo che lavora di notte o si accende troppo spesso.
 - Garanzie e manuali: oggetti di casa con scontrino e manuale (foto o PDF), avviso 60 giorni prima che scada la garanzia; dallo scontrino si possono aggiungere direttamente.

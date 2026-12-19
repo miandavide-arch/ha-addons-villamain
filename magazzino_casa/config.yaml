@@ -1,5 +1,5 @@
 name: Magazzino Casa
-version: "2.4.0"
+version: "2.4.1"
 slug: magazzino_casa
 description: Magazzini di casa, scorte e scadenze, lista spesa Alexa, offerte Amazon, promemoria, ricette anti-spreco e conti di casa
 url: https://github.com/miandavide-arch/ha-addons-villamain
@@ -55,6 +55,8 @@ options:
   sensore_pozzo_accensioni_ora: ""
   soglia_accensioni_ora: 15
   pozzo_notte_kwh: 0.05
+  parola_bollette_inoltrate: "bolletta"
+  chi_bollette_inoltrate: ""
 schema:
   notify_service: str
   shopping_list_entity: str
@@ -92,3 +94,5 @@ schema:
   sensore_pozzo_accensioni_ora: str?
   soglia_accensioni_ora: int(2,200)
   pozzo_notte_kwh: float(0,5)
+  parola_bollette_inoltrate: str?
+  chi_bollette_inoltrate: str?

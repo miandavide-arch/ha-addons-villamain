@@ -23,7 +23,7 @@ from casa import Casa, Impianto
 from beni import Beni
 from ha import HAClient
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 DATA_DIR = Path(os.environ.get("MAG_DATA", "/data"))
 STATIC_DIR = Path(__file__).parent / "static"
 FOTO_DIR = DATA_DIR / "foto"
@@ -67,6 +67,8 @@ OPZIONI_DEFAULT = {
     "sensore_pozzo_accensioni_ora": "",
     "soglia_accensioni_ora": 15,
     "pozzo_notte_kwh": 0.05,
+    "parola_bollette_inoltrate": "bolletta",
+    "chi_bollette_inoltrate": "",
 }
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -700,8 +702,20 @@ class Magazzino:
     async def on_imap(self, data):
         mittente = (data.get("sender") or "").lower()
         if self.opt["keepa_mittente"].lower() not in mittente:
-            fornitore = self.conti.e_bolletta(mittente, data.get("subject") or "")
+            chiave = f"bolletta:{data.get('entry_id')}:{data.get('uid')}"
+            if self.db.avviso_inviato(chiave):
+                return
+            oggetto = data.get("subject") or ""
+            if self.conti.bolletta_inoltrata(mittente, oggetto):
+                self.db.segna_avviso(chiave)
+                testo = f"{oggetto} {(data.get('text') or '')[:3000]}"
+                fornitore = self.conti.e_bolletta(testo, "") or "bolletta"
+                chi = str(self.opt.get("chi_bollette_inoltrate") or "").strip() or None
+                await self.conti.on_bolletta(fornitore, data, chi)
+                return
+            fornitore = self.conti.e_bolletta(mittente, oggetto)
             if fornitore:
+                self.db.segna_avviso(chiave)
                 await self.conti.on_bolletta(fornitore, data)
             return
         chiave = f"keepa:{data.get('entry_id')}:{data.get('uid')}"

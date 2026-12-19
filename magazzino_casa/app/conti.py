@@ -1,4 +1,5 @@
 """Conti di casa: bollette dalla mail, scontrini con l'AI, budget, ricorrenti, energia, frigo/congelatore, resoconto mensile."""
+import base64
 import hashlib
 import json
 import logging
@@ -103,13 +104,71 @@ class Conti:
                 return p
         return self.persone[0]
 
-    async def on_bolletta(self, fornitore, data):
+    def bolletta_inoltrata(self, mittente, oggetto):
+        """Una mail inoltrata (es. da Tania) con la parola chiave nell'oggetto e un mittente che non è un fornitore."""
+        parola = str(self.opt.get("parola_bollette_inoltrate") or "").strip().lower()
+        return bool(parola) and parola in (oggetto or "").lower() and not self.e_bolletta(mittente, "")
+
+    async def pdf_della_mail(self, data):
+        for chiave, parte in (data.get("parts") or {}).items():
+            if "pdf" in str((parte or {}).get("content_type") or "").lower():
+                res = await self.mag.ha.call_service("imap", "fetch_part", {"entry": data.get("entry_id"), "uid": data.get("uid"), "part": chiave},
+                                                     return_response=True)
+                b64 = ((res or {}).get("service_response") or {}).get("part_data")
+                if b64:
+                    return base64.b64decode(b64)
+        return None
+
+    async def leggi_pdf_bolletta(self, contenuto: bytes):
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        nome = f"{uuid.uuid4().hex}.pdf"
+        (MEDIA_DIR / nome).write_bytes(contenuto)
+        payload = {"task_name": "Bolletta Magazzino Casa",
+                   "instructions": ("Leggi questa bolletta italiana. Rispondi SOLO con JSON: "
+                                    '{"fornitore":"...","importo":12.34,"scadenza":"AAAA-MM-GG","periodo_dal":"AAAA-MM-GG","periodo_al":"AAAA-MM-GG",'
+                                    '"kwh":null,"smc":null,"tipo":"luce|gas|acqua|telefono|rifiuti|altro"}. '
+                                    "importo = totale da pagare. kwh/smc = consumo fatturato nel periodo, null se non c'è."),
+                   "attachments": [{"media_content_id": f"media-source://media_source/local/magazzino_casa/{nome}",
+                                    "media_content_type": "application/pdf"}]}
+        if self.opt.get("ai_task_entity"):
+            payload["entity_id"] = self.opt["ai_task_entity"]
+        try:
+            res = await self.mag.ha.call_service("ai_task", "generate_data", payload, return_response=True)
+            dati = estrai_json(((res or {}).get("service_response") or {}).get("data"))
+        finally:
+            (MEDIA_DIR / nome).unlink(missing_ok=True)
+        def numero(v):
+            if v in (None, "", "null"):
+                return None
+            try:
+                return float(v) if isinstance(v, (int, float)) else num(str(v))
+            except ValueError:
+                return None
+        data_ok = lambda v: v if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(v or "")) else None
+        return {"fornitore": dati.get("fornitore"), "importo": numero(dati.get("importo")), "scadenza": data_ok(dati.get("scadenza")),
+                "periodo_dal": data_ok(dati.get("periodo_dal")), "periodo_al": data_ok(dati.get("periodo_al")),
+                "kwh": numero(dati.get("kwh")), "smc": numero(dati.get("smc")), "tipo": dati.get("tipo") if dati.get("tipo") in ("luce", "gas", "acqua", "telefono") else None}
+
+    async def on_bolletta(self, fornitore, data, chi=None):
         oggetto = data.get("subject") or ""
         info = leggi_bolletta(f"{oggetto}\n{data.get('text') or ''}")
+        if not info["importo"] or (fornitore == "bolletta" and not info["tipo"]):
+            try:
+                pdf = await self.pdf_della_mail(data)
+                if pdf:
+                    letto = await self.leggi_pdf_bolletta(pdf)
+                    if letto["importo"]:
+                        info = {**info, **{k: v for k, v in letto.items() if v is not None and k != "fornitore"}}
+                        if fornitore == "bolletta" and letto.get("fornitore"):
+                            fornitore = str(letto["fornitore"])[:40]
+            except Exception as e:
+                log.warning("PDF della bolletta non letto: %s", e)
         if not info["importo"]:
             log.info("Mail di %s senza importo leggibile: %s", fornitore, oggetto)
+            await self.mag.notifica("🧾 Bolletta da controllare", f"Non riesco a leggere l'importo di «{oggetto[:80]}»: inseriscila dai Conti.",
+                                    tag=f"mag_bol_{data.get('uid')}", gruppo="conti")
             return
-        chi = self.chi_da_casella(data.get("username"))
+        chi = chi or self.chi_da_casella(data.get("username"))
         rif = hashlib.sha1(f"mail|{data.get('entry_id')}|{data.get('uid')}|{oggetto}".encode()).hexdigest()
         bid = self.sp.registra_bolletta(fornitore.title(), info["importo"], info["scadenza"], chi, oggetto, info["tipo"],
                                         info["periodo_dal"], info["periodo_al"], info["kwh"], info["smc"], rif)

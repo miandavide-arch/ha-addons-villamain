@@ -95,3 +95,8 @@ configuration:
     name: Avviso oltre (accensioni in un'ora)
   pozzo_notte_kwh:
     name: Consumo notturno minimo per l'avviso (kWh, tra l'1 e le 5)
+  parola_bollette_inoltrate:
+    name: Parola nell'oggetto delle bollette inoltrate
+    description: Le mail inoltrate con questa parola nell'oggetto vengono lette come bollette (anche dal PDF allegato)
+  chi_bollette_inoltrate:
+    name: Chi paga le bollette inoltrate
